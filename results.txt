@@ -1,0 +1,36 @@
+Desktop: Windows 26100, screen 1024x768, scale 1.0, icons on the desktop: True, icon spacing 78x98
+OK      Installs without administrator rights: C:\Users\runneradmin\AppData\Local\Programs\App Wallet\AppWallet.exe
+OK      Wallets from version 1.0 are still there: ['Engineering Programs', 'werwre']
+OK      Overlapping wallets were separated: [(926, 4, 1018, 96), (822, 4, 914, 96)]
+OK      A wallet can be dragged: (868.0, 50.0) -> (568.0, 298.0), took hold of AppWalletTile [werwre]
+OK      Dropping a wallet on another keeps them apart: [(926, 4, 1018, 96), (822, 4, 914, 96)]
+Report: version 1.2.0 | spacing 78 98 | folder Desktop = C:\Users\runneradmin\Desktop | folder Documents = C:\Users\runneradmin\Documents | folder Downloads = C:\Users\runneradmin\Downloads | folder Pictures = C:\Users\runneradmin\Pictures | folder Music = C:\Users\runneradmin\Music | folder Videos = C:\Users\runneradmin\Videos | folder runneradmin = C:\Users\runneradmin | folder Windows (C:) = C:\ | folder Temp (D:) = D:\ | folder This PC = ::{20D04FE0-3AEA-1069-A2D8-08002B30309D} | folder Network = ::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C} | folder Recycle Bin = ::{645FF040-5081-101B-9F08-00AA002F954E} | folder Control Panel = ::{26EE0668-A00A-44D7-9371-BEB064C98683} | programs 130 | icons [(15, 2, 48), (15, 100, 48), (15, 198, 48), (15, 296, 48), (15, 394, 48), (15, 492, 48), (15, 590, 48), (93, 2, 48), (93, 100, 48)]
+OK      Desktop icon positions are read: 9
+OK      Moving lines up with a desktop icon: icon at 93, wallet at 93.0, took hold of AppWalletTile [werwre]
+Resizing next to icons: (93.0, 470.0, 185.0, 562.0) -> (93.0, 470.0, 216.0, 562.0)
+OK      Dragging a corner resizes a wallet: (439.0, 284.0, 562.0, 376.0) -> (347.0, 284.0, 562.0, 442.0), took hold of AppWalletTile [werwre]
+OK      A desktop icon can be dropped on a wallet: ['Notepad', 'Settings', 'Command Prompt', 'Firefox'], took hold of Progman [Program Manager]
+OK      Wallets stay behind normal windows: in front: MSPaintApp [Untitled - Paint]
+OK      Win+D: wallets stay visible: in front: AppWalletTile, foreground: Progman
+OK      A click opens the wallet: ['Engineering Programs']
+OK      The open wallet is in front: AppWalletPanel
+OK      Esc closes it: -
+OK      After Win+D the wallets go behind windows again: in front: MSPaintApp
+OK      Starting a program from a wallet: -
+OK      Starting a Store-style app (Settings): -
+OK      Remove and undo in the ribbon: 6 -> 5 -> 6
+OK      Renaming in the title: ['tools', 'werwre']
+OK      Ctrl+Alt+Space opens quick search: -
+OK      Quick search starts a program: -
+OK      The Start menu opens the program window: [(458882, 'App Wallet', 54, 10, 970, 709)]
+OK      Change icon opens Windows' icon list and keeps the choice: [] ['C:\\Windows\\System32\\notepad.exe|2']
+OK      The list of programs opens: ['Add to “Engineering Programs”']
+OK      The look page opens: ['App Wallet']
+OK      New settings are saved: {'id': 'two', 'name': 'werwre', 'color': 'B33745', 'onTop': False, 'cellsX': 0, 'cellsY': 0, 'w': 215.0, 'h': 158.0, 'clear': 0.0, 'clearOutline': True, 'outline': 7.0, 'corner': 0.47, 'back': 0, 'showName': True, 'click': 0, 'openIcon': 48.0, 'openCols': 0, 'openRows': 0, 'monitor': '\\\\.\\DISPLAY1', 'fromRight': False, 'fromBottom': True, 'dx': 347.0, 'dy': 278.0}
+OK      Two icons is exactly one icon place wider: one 56.0, two 144.0, icon place 78
+OK      Nothing overlaps: -
+OK      A click on the name opens the wallet: -
+OK      One click on a desktop ribbon icon starts it: []
+OK      One click on a folder opens it: ['Windows - File Explorer']
+Memory after resizing: 49,984 K
+OK      Uninstall removes the app and keeps the wallets: -
