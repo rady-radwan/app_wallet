@@ -103,9 +103,10 @@ def drag(x0, y0, x1, y1):
     time.sleep(.2); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
 
 
-def clear_desktop():  # the test machine keeps a console window open in front
+def clear_desktop():  # the test machine has windows of its own open: a console, sometimes System Properties
     for c in ("CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass"):
         for q in windows(c): u.ShowWindow(wt.HWND(q[0]), 6)
+    for q in windows("#32770"): u.PostMessageW(wt.HWND(q[0]), 0x10, 0, 0)
     time.sleep(1.5)
 
 
@@ -155,6 +156,7 @@ check("Wallets from version 1.0 are still there", len(t) == 2, str([x[1] for x i
 check("Overlapping wallets were separated", overlaps() == 0, str([tuple(map(round, body(x))) for x in t]))
 
 # --- dragging one onto the other
+clear_desktop()
 a, b = centre(tile("werwre")), centre(tile("Engineering Programs"))
 drag(*a, a[0] - 300, a[1] + 250); moved = centre(tile("werwre"))
 check("A wallet can be dragged", abs(moved[0] - a[0] + 300) < 14 and abs(moved[1] - a[1] - 250) < 14, f"{a} -> {moved}, {grabbed}")
@@ -162,6 +164,7 @@ drag(*moved, *b); shot("2-dropped-on-another")
 check("Dropping a wallet on another keeps them apart", overlaps() == 0, str([tuple(map(round, body(x))) for x in windows("AppWalletTile")]))
 
 # --- resizing by the lower left corner
+clear_desktop()
 c = centre(tile("werwre")); drag(*c, 500, 330)
 x0, y0, x1, y1 = body(tile("werwre")); drag(x0 + 2, y1 - 2, x0 - 90, y1 + 60)
 n = body(tile("werwre")); check("Dragging a corner resizes a wallet", n[0] < x0 - 70 and n[3] > y1 + 40 and abs(n[2] - x1) < 2, f"{(x0, y0, x1, y1)} -> {n}, {grabbed}")
@@ -169,6 +172,7 @@ n = body(tile("werwre")); check("Dragging a corner resizes a wallet", n[0] < x0 
 shot("2b-resized")
 
 # --- a real desktop icon dropped on a wallet
+clear_desktop()
 before = len(saved()["wallets"][1]["items"])
 drag(39, (sp >> 16 & 0xFFFF) + 26, *centre(tile("werwre"))); time.sleep(2); shot("2c-icon-dropped")
 after = saved()["wallets"][1]["items"]

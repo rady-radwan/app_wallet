@@ -7,7 +7,7 @@ Named wallets on the Windows desktop that hold your program icons. Click a walle
 *The icons in this picture are stand-ins.*
 
 ## Install
-Download `App-Wallet-Setup.zip` from [Releases](../../releases/latest), unzip it and run `App-Wallet-Setup.exe`. Windows 10 or 11, 64-bit. No administrator rights needed.
+Download [App-Wallet-Setup.zip](https://github.com/rady-radwan/app_wallet/raw/main/download/App-Wallet-Setup.zip) (version 1.1.0), unzip it and run `App-Wallet-Setup.exe`. Windows 10 or 11, 64-bit. No administrator rights needed.
 
 The app isn't signed, so Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
 
@@ -19,7 +19,7 @@ The app isn't signed, so Windows may show "Windows protected your PC". Choose **
 - **New wallet, settings, quit:** right-click any wallet, or the App Wallet icon next to the clock.
 
 ## Build
-Every push builds the installer and tests it on a real Windows desktop (see **Actions**). A tag such as `v1.1.0` also publishes a release.
+Every push builds the installer and tests it on a real Windows desktop (see **Actions**). Publishing a release on GitHub with a tag such as `v1.1.0` attaches the installer to it.
 
 To build it yourself on Ubuntu:
 
