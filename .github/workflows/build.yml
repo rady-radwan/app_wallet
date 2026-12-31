@@ -44,7 +44,7 @@ jobs:
       - name: Install, use and uninstall the app on a real Windows desktop
         run: |
           pip install --quiet pillow
-          python tests/windows_check.py build/App-Wallet-Setup.exe shots
+          Expand-Archive download/App-Wallet-Setup.zip dl; python tests/windows_check.py dl/App-Wallet-Setup.exe shots
       - if: failure()
         shell: bash
         run: |
