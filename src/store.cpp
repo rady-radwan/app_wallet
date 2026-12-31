@@ -1,6 +1,7 @@
 // Saves the wallets as readable JSON in %APPDATA%\App Wallet
 #include "common.h"
 #include <cstdio>
+#include <wincrypt.h>
 
 std::vector<WalletPtr> g_wallets;
 Settings g_settings;
@@ -37,6 +38,10 @@ std::wstring newId() {
 }
 WalletPtr findWallet(const std::wstring& id) {
     for (auto& w : g_wallets) if (w->id == id) return w;
+    return nullptr;
+}
+Item* findItem(const std::wstring& wid, const std::wstring& iid) {
+    if (auto w = findWallet(wid)) for (auto& i : w->items) if (i.id == iid) return &i;
     return nullptr;
 }
 
@@ -149,7 +154,32 @@ static bool readFile(const std::wstring& path, std::wstring& out) {
     MultiByteToWideChar(CP_UTF8, 0, b.data(), (int)sz, out.data(), c);
     return true;
 }
-static bool parseStore(const std::wstring& text) {
+static std::wstring encodeFile(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return L"";
+    DWORD n = GetFileSize(f, nullptr), got = 0, c = 0;
+    std::vector<BYTE> b(n && n < 1024 * 1024 ? n : 0);
+    bool ok = !b.empty() && ReadFile(f, b.data(), n, &got, nullptr) && got == n;
+    CloseHandle(f);
+    if (!ok || !CryptBinaryToStringW(b.data(), n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &c)) return L"";
+    std::wstring s(c, 0);
+    CryptBinaryToStringW(b.data(), n, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, s.data(), &c);
+    s.resize(c);
+    return s;
+}
+static bool decodeFile(const std::wstring& text, const std::wstring& path) {
+    DWORD n = 0, wr = 0;
+    if (text.empty() || !CryptStringToBinaryW(text.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr) || !n || n > 1024 * 1024) return false;
+    std::vector<BYTE> b(n);
+    if (!CryptStringToBinaryW(text.c_str(), 0, CRYPT_STRING_BASE64, b.data(), &n, nullptr, nullptr)) return false;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    bool ok = WriteFile(f, b.data(), n, &wr, nullptr) && wr == n;
+    CloseHandle(f);
+    return ok;
+}
+static bool safeName(const std::wstring& n) { return n.find_first_of(L"\\/:") == std::wstring::npos && n != L".." && n != L"."; } // a file name only, never a path
+static bool parseStore(const std::wstring& text, bool restoring = false) {
     Parser ps{text.data(), text.data() + text.size()};
     J root = ps.value();
     if (!ps.ok || root.t != J::Obj) return false;
@@ -160,6 +190,10 @@ static bool parseStore(const std::wstring& text) {
         g_settings.theme = (int)clampf((float)s->num(L"theme", 0), 0, 2);
         g_settings.desktopIcons = (int)clampf((float)s->num(L"desktopIcons", 0), 0, 2);
         g_settings.locked = s->flag(L"locked", false);
+        g_settings.snap = s->flag(L"snap", true);
+        g_settings.ribbon = s->flag(L"ribbon", true);
+        g_settings.closeAfter = s->flag(L"closeAfter", true);
+        g_settings.hotkey = (int)clampf((float)s->num(L"hotkey", 1), 0, 2);
     }
     for (auto& j : ws->a) {
         auto w = std::make_shared<Wallet>();
@@ -177,6 +211,10 @@ static bool parseStore(const std::wstring& text) {
             w->corner = clampf((float)j.num(L"corner", .47), 0, 1);
             w->back = (int)clampf((float)j.num(L"back", 0), 0, 2);
             w->showName = j.flag(L"showName", true);
+            w->click = (int)clampf((float)j.num(L"click", 0), 0, 2);
+            w->openIcon = clampf((float)j.num(L"openIcon", 48), 24, 128);
+            w->openCols = (int)clampf((float)j.num(L"openCols", 0), 0, 20);
+            w->openRows = (int)clampf((float)j.num(L"openRows", 0), 0, 20);
         } else { // saved by version 1.0: keep it looking the same
             int z = (int)clampf((float)j.num(L"size", 1), 0, 2);
             w->w = w->h = z == 0 ? 72.f : z == 2 ? 116.f : 92.f;
@@ -197,8 +235,18 @@ static bool parseStore(const std::wstring& text) {
             it.copy = k.str(L"copy");
             it.shell = k.flag(L"shell", false);
             it.fromDesktop = k.flag(L"fromDesktop", false);
+            it.folder = k.flag(L"folder", false);
+            it.icon = k.str(L"icon");
+            it.uses = (int)k.num(L"uses", 0);
+            if (!safeName(it.copy)) it.copy.clear();
+            if (restoring) { // a fresh id and a fresh copy, so nothing already here is overwritten
+                it.id = newId();
+                std::wstring n = it.copy.empty() ? L"" : it.id + PathFindExtensionW(it.copy.c_str());
+                it.copy = !n.empty() && decodeFile(k.str(L"data"), shortcutsDir() + L"\\" + n) ? n : L"";
+            }
             if (!it.target.empty() || !it.copy.empty()) w->items.push_back(it);
         }
+        if (restoring) w->id = newId();
         g_wallets.push_back(w);
     }
     return true;
@@ -210,9 +258,10 @@ bool loadStore() {
     if (readFile(f + L".bak", t) && parseStore(t)) return true; // last good copy
     return false;
 }
-bool saveStore() {
+static std::wstring storeText(bool withFiles) {
     std::wstring o = L"{\n  \"version\": 2,\n  \"settings\": { \"theme\": " + std::to_wstring(g_settings.theme) +
-        L", \"desktopIcons\": " + std::to_wstring(g_settings.desktopIcons) + L", \"locked\": " + tf(g_settings.locked) + L" },\n  \"wallets\": [";
+        L", \"desktopIcons\": " + std::to_wstring(g_settings.desktopIcons) + L", \"locked\": " + tf(g_settings.locked) + L", \"snap\": " + tf(g_settings.snap) + L", \"ribbon\": " + tf(g_settings.ribbon) +
+        L", \"closeAfter\": " + tf(g_settings.closeAfter) + L", \"hotkey\": " + std::to_wstring(g_settings.hotkey) + L" },\n  \"wallets\": [";
     bool fw = true;
     for (auto& w : g_wallets) {
         wchar_t col[8];
@@ -221,28 +270,46 @@ bool saveStore() {
         o += L"    {\n      \"id\": " + q(w->id) + L", \"name\": " + q(w->name) + L", \"color\": \"" + col + L"\", \"onTop\": " + tf(w->onTop) +
             L",\n      \"cellsX\": " + std::to_wstring(w->cellsX) + L", \"cellsY\": " + std::to_wstring(w->cellsY) + L", \"w\": " + n(w->w) + L", \"h\": " + n(w->h) +
             L", \"clear\": " + n(w->clear) + L", \"clearOutline\": " + tf(w->clearOutline) + L", \"outline\": " + n(w->outline) + L", \"corner\": " + n(w->corner) +
-            L", \"back\": " + std::to_wstring(w->back) + L", \"showName\": " + tf(w->showName) + L",\n      \"monitor\": " + q(w->monitor) + L", \"fromRight\": " + tf(w->fromRight) + L", \"fromBottom\": " + tf(w->fromBottom) +
+            L", \"back\": " + std::to_wstring(w->back) + L", \"showName\": " + tf(w->showName) +
+            L", \"click\": " + std::to_wstring(w->click) + L", \"openIcon\": " + n(w->openIcon) + L", \"openCols\": " + std::to_wstring(w->openCols) + L", \"openRows\": " + std::to_wstring(w->openRows) + L",\n      \"monitor\": " + q(w->monitor) + L", \"fromRight\": " + tf(w->fromRight) + L", \"fromBottom\": " + tf(w->fromBottom) +
             L", \"dx\": " + n(w->dx) + L", \"dy\": " + n(w->dy) + L",\n      \"items\": [";
         bool fi = true;
         for (auto& i : w->items) {
             o += fi ? L"\n" : L",\n"; fi = false;
             o += L"        { \"id\": " + q(i.id) + L", \"name\": " + q(i.name) + L", \"target\": " + q(i.target) + L", \"copy\": " + q(i.copy) +
-                L", \"shell\": " + tf(i.shell) + L", \"fromDesktop\": " + tf(i.fromDesktop) + L" }";
+                L", \"shell\": " + tf(i.shell) + L", \"fromDesktop\": " + tf(i.fromDesktop) + L", \"folder\": " + tf(i.folder) +
+                L", \"icon\": " + q(i.icon) + L", \"uses\": " + std::to_wstring(i.uses) + (withFiles && !i.copy.empty() ? L", \"data\": \"" + encodeFile(shortcutsDir() + L"\\" + i.copy) + L"\"" : L"") + L" }";
         }
         o += w->items.empty() ? L"]\n    }" : L"\n      ]\n    }";
     }
     o += g_wallets.empty() ? L"]\n}\n" : L"\n  ]\n}\n";
 
+    return o;
+}
+static bool writeText(const std::wstring& file, const std::wstring& o) {
     int c = WideCharToMultiByte(CP_UTF8, 0, o.data(), (int)o.size(), nullptr, 0, nullptr, nullptr);
     std::string b(c, 0);
     WideCharToMultiByte(CP_UTF8, 0, o.data(), (int)o.size(), b.data(), c, nullptr, nullptr);
-    std::wstring f = dataDir() + L"\\wallets.json", tmp = f + L".tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD wr = 0;
     bool ok = WriteFile(h, b.data(), (DWORD)b.size(), &wr, nullptr) && wr == b.size() && FlushFileBuffers(h);
     CloseHandle(h);
-    if (!ok) { DeleteFileW(tmp.c_str()); return false; }
+    if (!ok) DeleteFileW(file.c_str());
+    return ok;
+}
+bool saveStore() {
+    std::wstring f = dataDir() + L"\\wallets.json", tmp = f + L".tmp";
+    if (!writeText(tmp, storeText(false))) return false;
     CopyFileW(f.c_str(), (f + L".bak").c_str(), FALSE);
     return MoveFileExW(tmp.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+bool backupTo(const std::wstring& file) { return writeText(file, storeText(true)); }
+bool restoreFrom(const std::wstring& file, bool replace) {
+    std::wstring t;
+    auto had = g_wallets;
+    auto set = g_settings;
+    if (!readFile(file, t) || !parseStore(t, true)) { g_wallets = had; g_settings = set; return false; }
+    if (!replace) { had.insert(had.end(), g_wallets.begin(), g_wallets.end()); g_wallets = had; g_settings = set; }
+    return saveStore();
 }

@@ -365,3 +365,58 @@ void iconForget(const std::wstring& key) {
     images.erase(key);
     for (auto it = bitmaps.lower_bound({key, 0}); it != bitmaps.end() && it->first.first == key;) it = bitmaps.erase(it);
 }
+
+// ---- tooltip -------------------------------------------------------------
+void Tip::set(HWND owner, const std::wstring& t, float s) {
+    TOOLINFOW ti{};
+    ti.cbSize = TTTOOLINFOW_V1_SIZE; ti.hwnd = owner; ti.uId = 1; ti.hinst = g_inst;
+    GetClientRect(owner, &ti.rect);
+    if (!h) {
+        if (t.empty()) return;
+        h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TRANSPARENT, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0, owner, nullptr, g_inst, nullptr);
+        ti.uFlags = TTF_SUBCLASS; ti.lpszText = (LPWSTR)L"";
+        SendMessageW(h, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        SendMessageW(h, TTM_SETMAXTIPWIDTH, 0, (LPARAM)(320 * s));
+        SendMessageW(h, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
+        ti.uFlags = 0;
+    }
+    if (text == t) return;
+    text = t;
+    ti.lpszText = (LPWSTR)text.c_str();
+    SendMessageW(h, TTM_POP, 0, 0);
+    SendMessageW(h, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    SendMessageW(h, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+}
+
+// ---- small signs, drawn as lines so they stay sharp at every size --------
+void drawGlyph(Glyph g, float x, float y, uint32_t c, float a, bool on) {
+    using namespace gfx;
+    const float w = 1.6f;
+    auto L = [&](float x1, float y1, float x2, float y2, float t = 1.6f) { line(x + x1, y + y1, x + x2, y + y2, c, a, t); };
+    auto box = [&](float l, float t, float s) { strokeRound(rectWH(x + l, y + t, s, s), 1.6f, c, a, 1.4f); };
+    switch (g) {
+    case Glyph::Programs: box(-8, -8, 7); box(1, -8, 7); box(-8, 1, 7); L(4.5f, 1.5f, 4.5f, 7.5f); L(1.5f, 4.5f, 7.5f, 4.5f); break;
+    case Glyph::Folder: L(-8, 6, -8, -6); L(-8, -6, -2.5f, -6); L(-2.5f, -6, -.5f, -3.5f); L(-.5f, -3.5f, 8, -3.5f); L(8, -3.5f, 8, 6); L(8, 6, -8, 6); break;
+    case Glyph::File: L(-5.5f, -8, 2, -8); L(2, -8, 5.5f, -4.5f); L(5.5f, -4.5f, 5.5f, 8); L(5.5f, 8, -5.5f, 8); L(-5.5f, 8, -5.5f, -8); L(2, -8, 2, -4.5f, 1.2f); L(2, -4.5f, 5.5f, -4.5f, 1.2f); break;
+    case Glyph::Rename: L(-6, 4, 4, -6, w); L(4, -6, 6.5f, -3.5f, w); L(6.5f, -3.5f, -3.5f, 6.5f, w); L(-3.5f, 6.5f, -7, 7.5f, w); L(-7, 7.5f, -6, 4, w); break;
+    case Glyph::Remove: L(-7, -5, 7, -5); L(-2.5f, -7.5f, 2.5f, -7.5f); L(-5.2f, -5, -4.4f, 7.5f); L(5.2f, -5, 4.4f, 7.5f); L(-4.4f, 7.5f, 4.4f, 7.5f); L(-1.7f, -2, -1.5f, 4.5f, 1.2f); L(1.7f, -2, 1.5f, 4.5f, 1.2f); break;
+    case Glyph::Sort: L(-8, -5.5f, 0, -5.5f); L(-8, 0, -2, 0); L(-8, 5.5f, -4.5f, 5.5f); L(5, -7, 5, 7); L(5, 7, 2, 4); L(5, 7, 8, 4); break;
+    case Glyph::Look:
+        L(-8, -5, 8, -5, 1.4f); L(-8, 0, 8, 0, 1.4f); L(-8, 5, 8, 5, 1.4f);
+        fillCircle(x + 3, y - 5, 2.6f, c, a); fillCircle(x - 3.5f, y, 2.6f, c, a); fillCircle(x + 1, y + 5, 2.6f, c, a); break;
+    case Glyph::Pin:
+        L(-4, -7.5f, 4, -7.5f); L(-2.6f, -7.5f, -2.6f, -1.5f); L(2.6f, -7.5f, 2.6f, -1.5f); L(-5.5f, -1.2f, 5.5f, -1.2f); L(0, -1.2f, 0, 7.5f);
+        if (on) fillRound({x - 2.6f, y - 7, x + 2.6f, y - 1.5f}, 0, c, a);
+        break;
+    case Glyph::Close: L(-4.8f, -4.8f, 4.8f, 4.8f); L(-4.8f, 4.8f, 4.8f, -4.8f); break;
+    case Glyph::More: for (int i = -1; i <= 1; ++i) fillCircle(x + i * 5.5f, y, 1.6f, c, a); break;
+    case Glyph::Search: strokeCircle(x - 1.5f, y - 1.5f, 5, c, a, 1.6f); L(2.3f, 2.3f, 6.5f, 6.5f, 1.8f); break;
+    case Glyph::Gear:
+        strokeCircle(x, y, 4.6f, c, a, 1.5f);
+        for (int i = 0; i < 8; ++i) { float k = i * .7853982f; L(cosf(k) * 5.6f, sinf(k) * 5.6f, cosf(k) * 7.8f, sinf(k) * 7.8f, 2); }
+        fillCircle(x, y, 1.6f, c, a); break;
+    case Glyph::Plus: L(-5.5f, 0, 5.5f, 0, 1.8f); L(0, -5.5f, 0, 5.5f, 1.8f); break;
+    case Glyph::OpenAll: L(-6, -7, -6, 7); L(-6, -7, 1, 0); L(1, 0, -6, 7); L(1, -7, 1, -3.5f); L(1, -7, 8, 0); L(8, 0, 1, 7); L(1, 7, 1, 3.5f); break;
+    case Glyph::Undo: L(-7, -2, 3, -2); L(3, -2, 6.5f, 1.5f); L(6.5f, 1.5f, 3, 5); L(3, 5, -2, 5); L(-7, -2, -3.5f, -5.5f); L(-7, -2, -3.5f, 1.5f); break;
+    }
+}

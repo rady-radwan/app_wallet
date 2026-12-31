@@ -8,16 +8,17 @@ static const float PADX = 22, PADT = 14, GAP = 5, LABELH = 33, SIDEGAP = 6, TOPG
 // ---- sizes in desktop icons ----------------------------------------------
 static SIZE cellPx{};            // the desktop's icon spacing, pixels
 static float cellScale = 1;
-static HWND desktopIcons() {
+static HWND desktopList() {
     HWND top = GetShellWindow(), v = top ? FindWindowExW(top, nullptr, L"SHELLDLL_DefView", nullptr) : nullptr;
     for (HWND w = nullptr; !v && (w = FindWindowExW(nullptr, w, L"WorkerW", nullptr));) v = FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr);
     return v ? FindWindowExW(v, nullptr, L"SysListView32", nullptr) : nullptr;
 }
+SIZE iconSpacing() { return cellPx; }
 bool refreshCell() {
     float s = scaleOf(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
     SIZE c{};
     DWORD_PTR r = 0;
-    if (HWND l = desktopIcons()) if (SendMessageTimeoutW(l, LVM_GETITEMSPACING, FALSE, 0, SMTO_ABORTIFHUNG, 250, &r)) c = {LOWORD(r), HIWORD(r)};
+    if (HWND l = desktopList()) if (SendMessageTimeoutW(l, LVM_GETITEMSPACING, FALSE, 0, SMTO_ABORTIFHUNG, 250, &r)) c = {LOWORD(r), HIWORD(r)};
     if (c.cx < 40 * s || c.cx > 400 * s || c.cy < 50 * s || c.cy > 500 * s) {
         if (cellPx.cx && s == cellScale) return false; // Explorer is busy: keep what we know
         c = {(LONG)std::lround(76 * s), (LONG)std::lround(101 * s)};
@@ -47,7 +48,10 @@ struct Tile {
     POINT start{};
     float gx = 0, gy = 0;    // where the wallet was taken hold of
     RectF from{};            // its rectangle when resizing began
-    Com<IDropTarget> drop;
+    int over = -1, pressed = -1;    // icon under the mouse, icon being clicked
+    std::vector<float> pop;  // how away each icon has popped out, 0 to 1
+    Tip tip;
+    std::vector<RectF> icons;       // the desktop's icons, read when moving or resizing begins
     WalletPtr w() const { return findWallet(id); }
     SizeF2 size() const { auto p = w(); return p ? bodySize(*p) : SizeF2{92, 92}; }
     RectF body() const { auto z = size(); return rectWH(PADX, PADT, z.w, z.h); }
@@ -57,6 +61,10 @@ struct Tile {
     RectF slot() const { return slotOf(bodyPx()); }
     POINT pos() const { return {(int)std::lround(x - PADX * s), (int)std::lround(y - PADT * s)}; }
     SIZE px() const { auto z = size(); return {(int)ceilf((z.w + 2 * PADX) * s), (int)ceilf((PADT + z.h + GAP + LABELH + 4) * s)}; }
+    std::vector<RectF> slots() const { auto p = w(); return p ? previewSlots(*p, (int)p->items.size(), body()) : std::vector<RectF>{}; }
+    bool direct() const { auto p = w(); return p && clickStarts(*p, slots(), body()); }
+    int iconAt(POINT c) const;
+    void hoverAt(POINT c);
     void draw();
 };
 static std::vector<std::unique_ptr<Tile>> tiles;
@@ -93,22 +101,28 @@ std::vector<RectF> previewSlots(const Look& w, int n, const RectF& t) {
         best = fit(cols, n);
     }
     int rows = (n + cols - 1) / cols;
-    best = std::min({best, rows == 1 ? m * .56f : m * .40f, 72.f});
+    best = std::min({best, rows == 1 || cols == 1 ? m * .58f : m * .40f, 72.f});
     float x0 = p.cx() - (cols * best + (cols - 1) * gap) / 2, y0 = p.cy() - (rows * best + (rows - 1) * gap) / 2;
     for (int i = 0; i < n; ++i) r.push_back(rectWH(x0 + (i % cols) * (best + gap), y0 + (i / cols) * (best + gap), best, best));
     return r;
 }
+// Icons that are big enough to hit work like a dock: they pop out under the mouse and one click starts them.
+bool clickStarts(const Look& w, const std::vector<RectF>& sl, const RectF& b) {
+    if (sl.empty() || w.click == 2) return false;
+    return w.click == 1 || (sl[0].w() >= 22 && std::max(b.w(), b.h()) >= 100);
+}
+float panelHead() { return g_settings.ribbon ? 96.f : 48.f; }
 void drawWalletShape(const Look& w, const RectF& f, float e, const RectF& tile, float hover, bool hot, RectF* plateOut) {
     Theme t = themeOf(w);
     float m = std::min(tile.w(), tile.h()), o = outlineOf(w, tile), r0 = m / 2 * w.corner;
     float side = lerp(o, panelSide(w), e), r = lerp(r0, 18, e);
     float solid = 1 - w.clear;
-    float ba = lerp(solid, 1 - .10f * w.clear, e);                      // the open wallet stays readable
+    float ba = lerp(solid, 1, e);                                        // the open wallet is solid, so its names stay readable
     float oa = lerp(w.clearOutline ? solid : 1, 1, e);
     if (hover > 0 || hot) { ba = std::min(1.f, ba + .10f * hover + (hot ? .25f : 0)); oa = std::min(1.f, oa + .15f * hover + (hot ? .5f : 0)); }
     uint32_t top = mix(w.color, 0xFFFFFF, .13f + .10f * hover), bot = mix(w.color, 0x000000, .05f);
     if (hot) { top = mix(w.color, 0xFFFFFF, .42f); bot = mix(w.color, 0xFFFFFF, .25f); }
-    RectF p{f.l + side, f.t + lerp(o, 50, e), f.r - side, f.b - side};
+    RectF p{f.l + side, f.t + lerp(o, panelHead(), e), f.r - side, f.b - side};
     float pr = std::max(e > .5f ? 6.f : 0.f, r - side);
 
     gfx::shadow(f, r, lerp(5, 18, e), lerp(2, 8, e), lerp(.36f, .42f, e) * std::max(ba, side > .3f ? oa * .7f : 0.f));
@@ -142,14 +156,29 @@ void Tile::draw() {
             gfx::line(b.cx() - k, b.cy(), b.cx() + k, b.cy(), sign, 1, 2.4f);
             gfx::line(b.cx(), b.cy() - k, b.cx(), b.cy() + k, sign, 1, 2.4f);
         }
-        auto sl = previewSlots(*w, (int)w->items.size(), b);
-        for (size_t i = 0; i < sl.size(); ++i) {
+        auto sl = slots();
+        bool act = clickStarts(*w, sl, b);
+        int n = (int)w->items.size(), more = act && n > (int)sl.size() ? n - (int)sl.size() + 1 : 0; // the last place says how many are left
+        pop.resize(sl.size(), 0);
+        std::vector<int> seq;
+        for (int i = 0; i < (int)sl.size(); ++i) seq.push_back(i);
+        std::stable_sort(seq.begin(), seq.end(), [&](int x, int y) { return pop[x] < pop[y]; }); // the biggest is drawn on top
+        for (int i : seq) {
             RectF c = sl[i];
-            auto img = iconGet(w->items[i].id);
-            if (img && img->w) gfx::image(w->items[i].id, c);
+            const Item& it = w->items[i];
+            float k = c.w() * (.135f * pop[i] - (pressed == i && over == i ? .07f : 0));
+            c = c.inset(-k);
+            if (more && i == (int)sl.size() - 1) {
+                gfx::fillRound(c, c.w() * .26f, t.dark ? 0xFFFFFF : 0x000000, .10f + .08f * pop[i]);
+                gfx::text(L"+" + std::to_wstring(more), c, {std::max(9.f, c.w() * .36f), 600, Align::Center, 1}, t.text, 1, true);
+                continue;
+            }
+            if (pop[i] > .5f) gfx::fillRound(c.inset(-c.w() * .07f), c.w() * .24f, t.dark ? 0xFFFFFF : 0x000000, .12f * (pop[i] - .5f) * 2);
+            auto img = iconGet(it.id);
+            if (img && img->w) gfx::image(it.id, c, 1, pop[i] > 0 ? sl[i].w() * 1.27f : 0);
             else if (img) { // no icon: first letter of the name
                 gfx::fillRound(c, c.w() * .25f, w->color);
-                gfx::text(w->items[i].name.substr(0, 1), c, {c.w() * .56f, 600, Align::Center, 1}, onColor(w->color), 1, true);
+                gfx::text(it.name.substr(0, 1), c, {c.w() * .56f, 600, Align::Center, 1}, onColor(w->color), 1, true);
             } else gfx::fillRound(c, c.w() * .25f, t.dark ? 0xFFFFFF : 0x000000, .08f);
         }
         if (w->showName) {
@@ -160,6 +189,23 @@ void Tile::draw() {
     }
     gfx::end();
     gfx::present(h, surf, pos());
+}
+
+int Tile::iconAt(POINT c) const {
+    auto sl = slots();
+    float x = (c.x - this->x) / s + PADX, y = (c.y - this->y) / s + PADT;
+    float g = sl.size() > 1 ? 4.f : 2.f;
+    for (int i = 0; i < (int)sl.size(); ++i) if (sl[i].inset(-g).has(x, y)) return i;
+    return -1;
+}
+void Tile::hoverAt(POINT c) {
+    auto w = this->w();
+    if (!w) return;
+    int o = !drag && !edge && direct() ? iconAt(c) : -1;
+    if (o != over) { over = o; SetTimer(h, 1, 15, nullptr); }
+    int n = (int)w->items.size(), shown = (int)slots().size();
+    bool rest = o == shown - 1 && n > shown;
+    tip.set(h, drag || edge || !direct() ? L"" : o >= 0 && !rest ? w->items[o].name : L"Open \x201C" + w->name + L"\x201D", s);
 }
 
 // ---- where the tile is ---------------------------------------------------
@@ -241,24 +287,33 @@ void layoutTiles(const std::wstring& first, bool save) {
     if (save) for (auto& t : tiles) if (auto w = t->w(); w && w->monitor == info(t->mon).szDevice) remember(*t);
     for (auto& t : tiles) t->draw();
 }
-static void autoPlace(Tile& t) { // first free spot: down from the top right corner, then the next column
-    POINT cp; GetCursorPos(&cp);
-    t.mon = MonitorFromPoint(cp, MONITOR_DEFAULTTOPRIMARY);
-    if (tiles.empty()) t.mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    t.s = scaleOf(t.mon);
-    RectF a = areaOf(t.mon), s = t.slot();
-    auto taken = othersOn(t);
-    float w = s.w(), h = s.h(), in = 14 * t.s;
-    for (float x = a.r - w - in; x >= a.l; x -= 12 * t.s) for (float y = a.t + in; y + h <= a.b; y += 8 * t.s) {
+// first free spot: down from the top right corner, then the next column
+static void autoPlace(Tile& t, const std::vector<RectF>& taken, HMONITOR mon) {
+    t.mon = mon;
+    t.s = scaleOf(mon);
+    RectF a = areaOf(mon), s = t.slot();
+    float w = s.w(), h = s.h(), in = 12 * t.s;
+    for (float x = a.r - w - in; x >= a.l; x -= 12 * t.s) for (float y = a.t + in; y + h <= a.b; y += 6 * t.s) {
         RectF r = rectWH(x, y, w, h);
         bool ok = true;
         for (auto& o : taken) if (hits({r.l - in / 2, r.t - in / 2, r.r + in / 2, r.b + in / 2}, o)) { ok = false; break; }
         if (ok) { moveSlot(t, r); remember(t); return; }
     }
     s = rectWH(a.r - w, a.t, w, h);
-    nearestFree(s, taken, a);
+    nearestFree(s, othersOn(t), a);
     moveSlot(t, s);
     remember(t);
+}
+static std::vector<RectF> iconPlaces() { // the desktop icons with their names
+    std::vector<RectF> v;
+    for (auto& r : shellx::desktopIcons()) { float c = (cellPx.cx - r.w()) / 2; v.push_back({r.l - c, r.t - 2, r.r + c, r.t + cellPx.cy - 4}); }
+    return v;
+}
+void lineUpTiles() {
+    HMONITOR m = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    auto taken = iconPlaces();
+    for (auto& t : tiles) { autoPlace(*t, taken, m); taken.push_back(t->slot()); }
+    for (auto& t : tiles) t->draw();
 }
 RECT tileBodyPx(const std::wstring& id) {
     auto t = tileOf(id);
@@ -269,7 +324,7 @@ RECT tileBodyPx(const std::wstring& id) {
 }
 float tileScale(const std::wstring& id) { auto t = tileOf(id); return t ? t->s : 1; }
 HMONITOR tileMonitor(const std::wstring& id) { auto t = tileOf(id); return t ? t->mon : nullptr; }
-void setTileOpen(const std::wstring& id, bool open) { if (auto t = tileOf(id)) if (t->open != open) { t->open = open; t->hover = t->hoverTo = 0; t->draw(); } }
+void setTileOpen(const std::wstring& id, bool open) { if (auto t = tileOf(id)) if (t->open != open) { t->open = open; t->hover = t->hoverTo = 0; t->over = -1; t->pop.assign(t->pop.size(), 0); t->tip.set(t->h, L"", t->s); t->draw(); } }
 
 static bool inFront(const Tile& t) { auto w = t.w(); return walletsInFront() || (w && w->onTop); }
 void applyZOrder() {
@@ -284,6 +339,49 @@ void applyZOrder() {
     raisePanels(); // an open wallet is always in front of the closed ones
 }
 
+// ---- lining up with desktop icons and other wallets ------------------------
+struct Line { float v; RectF of; };        // a position to line up with, and what is there
+struct Lines { std::vector<Line> l, r, cx, t, b, cy; };
+static Lines linesFor(const Tile& t) {
+    Lines k;
+    auto put = [&](const RectF& q) {
+        k.l.push_back({q.l, q}); k.r.push_back({q.r, q}); k.cx.push_back({q.cx(), q});
+        k.t.push_back({q.t, q}); k.b.push_back({q.b, q}); k.cy.push_back({q.cy(), q});
+    };
+    for (auto& o : tiles) if (o.get() != &t && o->mon == t.mon) put(o->bodyPx());
+    for (auto& q : t.icons) put(q);
+    return k;
+}
+static const Line* closest(const std::vector<Line>& k, float v, float reach, const RectF& me) { // the nearest line; of equal ones, the nearest thing
+    const Line* best = nullptr;
+    float bd = reach, away = 0;
+    for (auto& q : k) {
+        float d = fabsf(q.v - v), f = fabsf(q.of.cx() - me.cx()) + fabsf(q.of.cy() - me.cy());
+        if (d < bd - .5f || (best && d < bd + .5f && f < away)) { best = &q; bd = std::min(bd, d); away = f; }
+    }
+    return best;
+}
+static bool snapping() { return g_settings.snap && GetKeyState(VK_CONTROL) >= 0; } // hold Ctrl to move freely
+
+// thin lines on the desktop that show what a wallet is lined up with
+struct Guide { HWND h = nullptr; Surface surf; bool on = false; };
+static Guide guides[2];
+static void hideGuides() { for (auto& g : guides) if (g.on) { ShowWindow(g.h, SW_HIDE); g.on = false; } }
+static void guide(int k, bool vertical, float v, const RectF& a, const RectF& b, float s) {
+    auto& g = guides[k];
+    if (!g.h) g.h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"AppWalletGuide", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, g_inst, nullptr);
+    float ex = 14 * s, th = std::max(2.f, std::round(1.6f * s));
+    float from = vertical ? std::min(a.t, b.t) - ex : std::min(a.l, b.l) - ex, to = vertical ? std::max(a.b, b.b) + ex : std::max(a.r, b.r) + ex;
+    int len = std::max(4, (int)(to - from)), w = (int)th;
+    g.surf.ensure(vertical ? w : len, vertical ? len : w);
+    gfx::begin(g.surf, 1);
+    gfx::clear(0xFF3D8B, 1);
+    gfx::end();
+    gfx::present(g.h, g.surf, vertical ? POINT{(LONG)std::lround(v - th / 2), (LONG)from} : POINT{(LONG)from, (LONG)std::lround(v - th / 2)});
+    if (!g.on) { ShowWindow(g.h, SW_SHOWNOACTIVATE); g.on = true; }
+}
+static void noGuide(int k) { if (guides[k].on) { ShowWindow(guides[k].h, SW_HIDE); guides[k].on = false; } }
+
 // ---- moving and resizing with the mouse ----------------------------------
 static void dragTo(Tile& t, POINT c) {
     HMONITOR m = MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST);
@@ -293,21 +391,27 @@ static void dragTo(Tile& t, POINT c) {
         t.mon = m; t.s = ns;
     }
     RectF a = areaOf(m), b = t.bodyPx();
-    float x = c.x - t.gx, y = c.y - t.gy, snap = 8 * t.s, bx = snap, by = snap, sx = x, sy = y;
-    auto tryX = [&](float v) { if (fabsf(v - x) < bx) { bx = fabsf(v - x); sx = v; } };
-    auto tryY = [&](float v) { if (fabsf(v - y) < by) { by = fabsf(v - y); sy = v; } };
-    for (auto& o : tiles) { // line up with the other wallets
-        if (o.get() == &t || o->mon != m) continue;
-        RectF q = o->bodyPx();
-        tryX(q.cx() - b.w() / 2); tryX(q.l); tryX(q.r - b.w());
-        tryY(q.t); tryY(q.b - b.h());
-    }
-    // line up with the desktop's icon places, which start at the corner of the screen
-    float cw = cellPx.cx * t.s / cellScale, ch = cellPx.cy * t.s / cellScale;
-    if (cw > 20 && ch > 20) {
-        float n = std::max(1.f, ceilf((b.w() + 2 * SIDEGAP * t.s) / cw - .05f)), off = (n * cw - b.w()) / 2;
-        tryX(a.l + std::round((x - off - a.l) / cw) * cw + off);
-        tryY(a.t + std::round((y - TOPGAP * t.s - a.t) / ch) * ch + TOPGAP * t.s);
+    float x = c.x - t.gx, y = c.y - t.gy, sx = x, sy = y;
+    Line gx{}, gy{};
+    bool hx = false, hy = false;
+    Lines k;
+    if (snapping()) {
+        k = linesFor(t);
+        RectF me = rectWH(x, y, b.w(), b.h());
+        float bx = 8 * t.s, by = bx;
+        auto tryLine = [&](const std::vector<Line>& set, float v, float& best, float& out, float cur, Line& g, bool& has) {
+            if (auto q = closest(set, v, best, me)) { best = fabsf(q->v - v); out = cur + q->v - v; g = *q; has = true; }
+        };
+        tryLine(k.l, me.l, bx, sx, x, gx, hx); tryLine(k.r, me.r, bx, sx, x, gx, hx); tryLine(k.cx, me.cx(), bx, sx, x, gx, hx);
+        tryLine(k.t, me.t, by, sy, y, gy, hy); tryLine(k.b, me.b, by, sy, y, gy, hy); tryLine(k.cy, me.cy(), by, sy, y, gy, hy);
+        // otherwise, the desktop's empty icon places, which start at the corner of the screen
+        float cw = cellPx.cx * t.s / cellScale, ch = cellPx.cy * t.s / cellScale;
+        if (cw > 20 && ch > 20) {
+            float n = std::max(1.f, ceilf((b.w() + 2 * SIDEGAP * t.s) / cw - .05f)), off = (n * cw - b.w()) / 2;
+            float v = a.l + std::round((x - off - a.l) / cw) * cw + off, u = a.t + std::round((y - TOPGAP * t.s - a.t) / ch) * ch + TOPGAP * t.s;
+            if (!hx && fabsf(v - x) < 8 * t.s) sx = v;
+            if (!hy && fabsf(u - y) < 8 * t.s) sy = u;
+        }
     }
     auto taken = othersOn(t);
     RectF s = t.slotOf(rectWH(sx, sy, b.w(), b.h())), want = s;
@@ -315,10 +419,14 @@ static void dragTo(Tile& t, POINT c) {
     if (free && (fabsf(s.l - want.l) > 1 || fabsf(s.t - want.t) > 1)) { // blocked there: slide along the neighbour, following the mouse exactly
         s = t.slotOf(rectWH(x, y, b.w(), b.h()));
         free = nearestFree(s, taken, a);
+        hx = hy = false;
     }
-    if (!free) return;
+    if (!free) { hideGuides(); return; }
     moveSlot(t, s);
     t.draw();
+    RectF me = t.bodyPx();
+    if (hx) guide(0, true, gx.v, me, gx.of, t.s); else noGuide(0);
+    if (hy) guide(1, false, gy.v, me, gy.of, t.s); else noGuide(1);
 }
 static int edgeAt(const Tile& t, POINT c) { // which edges are under the mouse
     if (g_settings.locked) return 0;
@@ -344,15 +452,21 @@ static void resizeTo(Tile& t, POINT c) {
     if (t.edge & 8) r.b += dy;
     auto setW = [&](float v) { if (t.edge & 1) r.l = r.r - v; else r.r = r.l + v; };
     auto setH = [&](float v) { if (t.edge & 4) r.t = r.b - v; else r.b = r.t + v; };
-    if (t.edge & 3) { // snap to whole desktop icons
-        float v = std::max(MINSIZE * s, r.w());
-        for (int n = 1; n <= 8; ++n) if (float k = cellSize(n, 1).w * s; fabsf(k - v) < 6 * s) v = k;
-        setW(v);
-    }
-    if (t.edge & 12) {
-        float v = std::max(MINSIZE * s, r.h());
-        for (int n = 1; n <= 8; ++n) if (float k = cellSize(1, n).h * s; fabsf(k - v) < 6 * s) v = k;
-        setH(v);
+    setW(std::max(MINSIZE * s, r.w()));
+    setH(std::max(MINSIZE * s, r.h()));
+    Lines k;
+    const Line *gx = nullptr, *gy = nullptr;
+    if (snapping()) { // the moving edge lines up with the same edge of an icon or a wallet; failing that, with whole desktop icons
+        k = linesFor(t);
+        float reach = 9 * s;
+        if (t.edge & 1) { if ((gx = closest(k.l, r.l, reach, r))) r.l = gx->v; }
+        if (t.edge & 2) { if ((gx = closest(k.r, r.r, reach, r))) r.r = gx->v; }
+        if (t.edge & 4) { if ((gy = closest(k.t, r.t, reach, r))) r.t = gy->v; }
+        if (t.edge & 8) { if ((gy = closest(k.b, r.b, reach, r))) r.b = gy->v; }
+        if (r.w() < MINSIZE * s - 1) { setW(MINSIZE * s); gx = nullptr; }
+        if (r.h() < MINSIZE * s - 1) { setH(MINSIZE * s); gy = nullptr; }
+        if (t.edge & 3 && !gx) for (int n = 1; n <= 8; ++n) if (float z = cellSize(n, 1).w * s; fabsf(z - r.w()) < 6 * s) { setW(z); break; }
+        if (t.edge & 12 && !gy) for (int n = 1; n <= 8; ++n) if (float z = cellSize(1, n).h * s; fabsf(z - r.h()) < 6 * s) { setH(z); break; }
     }
     // not past the screen, and not into a neighbour
     RectF q = t.slotOf(r);
@@ -378,6 +492,9 @@ static void resizeTo(Tile& t, POINT c) {
     t.x = t.edge & 1 ? r.r - z.w * s : r.l;
     t.y = t.edge & 4 ? r.b - z.h * s : r.t;
     t.draw();
+    RectF me = t.bodyPx(); // the line shows only when the edge really ended up there
+    if (gx && fabsf((t.edge & 1 ? me.l : me.r) - gx->v) < 1.5f) guide(0, true, gx->v, me, gx->of, s); else noGuide(0);
+    if (gy && fabsf((t.edge & 4 ? me.t : me.b) - gy->v) < 1.5f) guide(1, false, gy->v, me, gy->of, s); else noGuide(1);
 }
 static LPCWSTR cursorFor(int e) {
     if (e == 5 || e == 10) return IDC_SIZENWSE;
@@ -402,6 +519,8 @@ static LRESULT CALLBACK tileProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         t->start = eventPos(); // where the click happened, not where the mouse is by now
         t->gx = t->start.x - t->x; t->gy = t->start.y - t->y;
         t->from = t->bodyPx();
+        t->pressed = !edgeAt(*t, t->start) && t->direct() ? t->iconAt(t->start) : -1;
+        if (t->pressed >= 0) t->draw();
         SetCapture(h);
         return 0;
     case WM_MOUSEMOVE: {
@@ -417,34 +536,69 @@ static LRESULT CALLBACK tileProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 closePanels();
                 t->edge = edgeAt(*t, t->start);
                 if (!t->edge) t->drag = true;
+                t->pressed = -1;
+                if (g_settings.snap) t->icons = shellx::desktopIcons();
             }
             if (t->edge) resizeTo(*t, c);
             else if (t->drag) dragTo(*t, c);
         }
+        t->hoverAt(eventPos());
         return 0;
     }
-    case WM_MOUSELEAVE: t->track = false; t->hoverTo = 0; SetTimer(h, 1, 15, nullptr); return 0;
+    case WM_MOUSELEAVE: t->track = false; t->hoverTo = 0; t->over = -1; SetTimer(h, 1, 15, nullptr); return 0;
     case WM_CAPTURECHANGED:
         if (t->drag || t->edge) {
             t->drag = false; t->edge = 0;
+            hideGuides();
             remember(*t);
             saveStore();
             lookChangedOutside();
         }
         t->down = false;
+        if (t->pressed >= 0) { t->pressed = -1; t->draw(); }
         return 0;
     case WM_LBUTTONUP: {
         bool click = t->down && !t->drag && !t->edge;
-        std::wstring id = t->id;
+        std::wstring id = t->id, item;
+        int i = t->pressed;
+        auto w = t->w();
+        if (click && w && i >= 0) {
+            int shown = (int)t->slots().size(), n = (int)w->items.size();
+            if (t->iconAt(eventPos()) != i) click = false;              // let go somewhere else: nothing happens
+            else if (i < n && !(i == shown - 1 && n > shown)) item = w->items[i].id;
+        }
         ReleaseCapture();
-        if (click) openWallet(id);
+        if (!click) return 0;
+        if (!item.empty()) { closePanels(); startItem(id, item); } else openWallet(id);
         return 0;
     }
-    case WM_RBUTTONUP: { POINT c; GetCursorPos(&c); closePanels(); if (auto w = t->w()) showWalletMenu(w, c, g_main); return 0; }
+    case WM_RBUTTONUP: {
+        POINT c; GetCursorPos(&c);
+        auto w = t->w();
+        int i = t->direct() ? t->iconAt(eventPos()) : -1, shown = (int)t->slots().size();
+        closePanels();
+        if (!w) return 0;
+        if (i >= 0 && !(i == shown - 1 && (int)w->items.size() > shown)) showItemMenu(w, w->items[i].id, c, g_main);
+        else showWalletMenu(w, c, g_main);
+        return 0;
+    }
     case WM_TIMER: {
         float d = t->hoverTo - t->hover;
         t->hover = fabsf(d) < .06f ? t->hoverTo : t->hover + d * .35f;
-        if (t->hover == t->hoverTo) KillTimer(h, 1);
+        bool busy = t->hover != t->hoverTo;
+        auto sl = t->slots();
+        t->pop.resize(sl.size(), 0);
+        for (int i = 0; i < (int)sl.size(); ++i) { // the icon under the mouse pops out, its neighbours follow a little
+            float to = 0;
+            if (t->over >= 0 && t->over < (int)sl.size()) {
+                float away = hypotf(sl[i].cx() - sl[t->over].cx(), sl[i].cy() - sl[t->over].cy()) / sl[i].w();
+                to = i == t->over ? 1.f : away < 1.6f ? .22f : 0.f;
+            }
+            float k = to - t->pop[i];
+            t->pop[i] = fabsf(k) < .03f ? to : t->pop[i] + k * .32f;
+            busy |= t->pop[i] != to;
+        }
+        if (!busy) KillTimer(h, 1);
         t->draw();
         return 0;
     }
@@ -458,6 +612,7 @@ void refreshWallet(const std::wstring& id) {
     panelRefresh(id);
 }
 static void freeTile(Tile& t) {
+    t.tip.kill();
     RevokeDragDrop(t.h);
     SetWindowLongPtrW(t.h, GWLP_USERDATA, 0);
     DestroyWindow(t.h);
@@ -468,6 +623,8 @@ void rebuildTiles() {
         WNDCLASSEXW c{sizeof c};
         c.style = 0; c.lpfnWndProc = tileProc; c.hInstance = g_inst; c.lpszClassName = L"AppWalletTile";
         c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        RegisterClassExW(&c);
+        c.lpfnWndProc = DefWindowProcW; c.lpszClassName = L"AppWalletGuide";
         RegisterClassExW(&c);
         reg = true;
     }
@@ -483,7 +640,15 @@ void rebuildTiles() {
         IDropTarget* d = makeDropTarget(t->h, [p] { return p->w(); }, [p](bool on) { if (p->hot != on) { p->hot = on; p->draw(); } });
         RegisterDragDrop(t->h, d);
         d->Release();
-        if (w->placed) place(*t); else autoPlace(*t);
+        if (w->placed) place(*t);
+        else {
+            POINT cp; GetCursorPos(&cp);
+            std::vector<RectF> taken;
+            HMONITOR m = MonitorFromPoint(tiles.empty() ? POINT{0, 0} : cp, MONITOR_DEFAULTTOPRIMARY);
+            for (auto& o : tiles) if (o->mon == m) taken.push_back(o->slot());
+            for (auto& r : iconPlaces()) taken.push_back(r); // not on top of the desktop's icons
+            autoPlace(*t, taken, m);
+        }
         tiles.push_back(std::move(t));
         fresh.push_back(p);
     }

@@ -4,7 +4,7 @@ Target amd64-unicode
 !include MUI2.nsh
 !include WinVer.nsh
 !define NAME "App Wallet"
-!define VER "1.1.0"
+!define VER "1.2.0"
 !define UN "Software\Microsoft\Windows\CurrentVersion\Uninstall\AppWallet"
 Name "${NAME}"
 OutFile "..\build\App-Wallet-Setup.exe"
@@ -14,7 +14,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ManifestDPIAware true
 BrandingText " "
-VIProductVersion "1.1.0.0"
+VIProductVersion "1.2.0.0"
 VIAddVersionKey "ProductName" "${NAME}"
 VIAddVersionKey "FileDescription" "${NAME} Setup"
 VIAddVersionKey "FileVersion" "${VER}"

@@ -24,6 +24,6 @@ for f in src/*.cpp; do
 done
 for j in $(jobs -p); do wait $j; done
 $T-g++ -municode -mwindows -static -s -Wl,--dynamicbase,--nxcompat,--high-entropy-va -o build/AppWallet.exe $OBJ build/app.res.o \
-  -lole32 -loleaut32 -luuid -ld2d1 -ldwrite -lshlwapi -lshell32 -lcomctl32 -lgdi32 -luser32 -ladvapi32 -ldwmapi -lpropsys -lversion -lcomdlg32
+  -lole32 -loleaut32 -luuid -ld2d1 -ldwrite -lshlwapi -lshell32 -lcomctl32 -lgdi32 -luser32 -ladvapi32 -ldwmapi -lpropsys -lversion -lcomdlg32 -lcrypt32
 ls -l build/AppWallet.exe
 makensis -V2 installer/setup.nsi && ls -l build/App-Wallet-Setup.exe
