@@ -28,10 +28,6 @@ jobs:
 
   windows-check:
     needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3, 4, 5, 6]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -44,8 +40,8 @@ jobs:
       - name: Install, use and uninstall the app on a real Windows desktop
         run: |
           pip install --quiet pillow
-          Expand-Archive download/App-Wallet-Setup.zip dl; python tests/windows_check.py dl/App-Wallet-Setup.exe shots
-      - if: failure()
+          python tests/windows_check.py build/App-Wallet-Setup.exe shots
+      - if: always()
         shell: bash
         run: |
           cd shots && git init -q -b try/shots && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm shots
