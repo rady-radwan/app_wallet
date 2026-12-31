@@ -99,6 +99,12 @@ def drag(x0, y0, x1, y1):
     time.sleep(.2); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
 
 
+def clear_desktop():  # the test machine keeps a console window open in front
+    for c in ("CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass"):
+        for q in windows(c): u.ShowWindow(wt.HWND(q[0]), 6)
+    time.sleep(1.5)
+
+
 def running(exe): return exe.lower() in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
 def start(): subprocess.Popen([str(APP)]); time.sleep(5)
 def stop(): subprocess.run([str(APP), "--quit"]); time.sleep(1)
@@ -139,7 +145,7 @@ DATA.mkdir(exist_ok=True)
 
 subprocess.run([str(setup), "/S"], check=True); time.sleep(2)
 check("Installs without administrator rights", APP.exists(), str(APP))
-start(); shot("1-updated-from-1.0")
+clear_desktop(); start(); shot("1-updated-from-1.0")
 t = windows("AppWalletTile")
 check("Wallets from version 1.0 are still there", len(t) == 2, str([x[1] for x in t]))
 check("Overlapping wallets were separated", overlaps() == 0, str([tuple(map(round, body(x))) for x in t]))
@@ -152,9 +158,17 @@ drag(*moved, *b); shot("2-dropped-on-another")
 check("Dropping a wallet on another keeps them apart", overlaps() == 0, str([tuple(map(round, body(x))) for x in windows("AppWalletTile")]))
 
 # --- resizing by the lower left corner
-c = centre(tile("werwre")); drag(*c, 400, 330)
+c = centre(tile("werwre")); drag(*c, 500, 330)
 x0, y0, x1, y1 = body(tile("werwre")); drag(x0 + 2, y1 - 2, x0 - 90, y1 + 60)
 n = body(tile("werwre")); check("Dragging a corner resizes a wallet", n[0] < x0 - 70 and n[3] > y1 + 40 and abs(n[2] - x1) < 2, f"{(x0, y0, x1, y1)} -> {n}")
+
+shot("2b-resized")
+
+# --- a real desktop icon dropped on a wallet
+before = len(saved()["wallets"][1]["items"])
+drag(39, (sp >> 16 & 0xFFFF) + 26, *centre(tile("werwre"))); time.sleep(2); shot("2c-icon-dropped")
+after = saved()["wallets"][1]["items"]
+check("A desktop icon can be dropped on a wallet", len(after) == before + 1, str([x["name"] for x in after]))
 
 # --- behind windows, but visible with Win+D
 subprocess.Popen(["mspaint.exe"] if Path(sysd + "mspaint.exe").exists() else ["notepad.exe"]); time.sleep(4)
@@ -198,7 +212,7 @@ check("New settings are saved", j["version"] == 2 and "clear" in j["wallets"][0]
 base = j["wallets"][0]
 j["wallets"] = []
 for i, (n, cx, cy, clear, line, col) in enumerate([("One icon", 1, 1, 0, 4, "2F5BB7"), ("Two icons", 2, 1, .4, 3, "B33745"), ("Four icons", 2, 2, .7, 2, "0F7674"), ("Clear", 1, 1, 1, 0, "7D6510"), ("Thick", 1, 1, 0, 10, "8E3B83")]):
-    q = json.loads(json.dumps(base)); q.update(id=f"n{i}", name=n, cellsX=cx, cellsY=cy, clear=clear, outline=line, color=col, fromRight=False, fromBottom=False, dx=100 + i * 5, dy=6)
+    q = json.loads(json.dumps(base)); q.update(id=f"n{i}", name=n, cellsX=cx, cellsY=cy, clear=clear, outline=line, color=col, fromRight=False, fromBottom=False, dx=170 + i * 5, dy=6)
     for k in q["items"]: k["id"] += str(i)
     j["wallets"].append(q)
 (DATA / "wallets.json").write_text(json.dumps(j), encoding="utf-8")
@@ -207,6 +221,7 @@ one, two = body(tile("One icon")), body(tile("Two icons"))
 cw = (sp & 0xFFFF) or 76
 check("Two icons is exactly one icon place wider", abs((two[2] - two[0]) - (2 * cw - 12)) < 2.1, f"one {one[2] - one[0]}, two {two[2] - two[0]}, icon place {cw}")
 check("Nothing overlaps", overlaps() == 0)
+c = centre(tile("Four icons")); click(*c); time.sleep(1.2); shot("11-four-open"); key(0x1B); time.sleep(.6)
 stop()
 
 un = APP.parent / "Uninstall.exe"
