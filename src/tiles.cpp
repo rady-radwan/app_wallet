@@ -102,8 +102,10 @@ std::vector<RectF> previewSlots(const Look& w, int n, const RectF& t) {
     }
     int rows = (n + cols - 1) / cols;
     best = std::min({best, rows == 1 || cols == 1 ? m * .58f : m * .40f, 72.f});
-    float x0 = p.cx() - (cols * best + (cols - 1) * gap) / 2, y0 = p.cy() - (rows * best + (rows - 1) * gap) / 2;
-    for (int i = 0; i < n; ++i) r.push_back(rectWH(x0 + (i % cols) * (best + gap), y0 + (i / cols) * (best + gap), best, best));
+    auto spread = [&](float room, int k) { return k > 1 ? clampf((room - k * best) / (k - 1 + .6f), gap, std::max(gap, best * .45f)) : gap; }; // use the space there is
+    float gx = spread(W, cols), gy = spread(H, rows);
+    float x0 = p.cx() - (cols * best + (cols - 1) * gx) / 2, y0 = p.cy() - (rows * best + (rows - 1) * gy) / 2;
+    for (int i = 0; i < n; ++i) r.push_back(rectWH(x0 + (i % cols) * (best + gx), y0 + (i / cols) * (best + gy), best, best));
     return r;
 }
 // Icons that are big enough to hit work like a dock: they pop out under the mouse and one click starts them.
@@ -194,7 +196,8 @@ void Tile::draw() {
 int Tile::iconAt(POINT c) const {
     auto sl = slots();
     float x = (c.x - this->x) / s + PADX, y = (c.y - this->y) / s + PADT;
-    float g = sl.size() > 1 ? 4.f : 2.f;
+    float g = 3; // up to half the space between two icons
+    if (sl.size() > 1) g = clampf((std::max(sl[1].l - sl[0].r, sl[1].t - sl[0].b)) / 2, 2, 9);
     for (int i = 0; i < (int)sl.size(); ++i) if (sl[i].inset(-g).has(x, y)) return i;
     return -1;
 }

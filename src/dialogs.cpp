@@ -21,6 +21,7 @@ struct Dlg {
     HWND h = nullptr, edit = nullptr;
     Surface surf;
     float s = 1, W = 0, H = 0;
+    std::wstring hint;       // shown in the text box while it is empty
     HFONT font = nullptr;
     HBRUSH fieldBr = nullptr;
     struct Hot { int id; RectF r; bool tab; bool on; };
@@ -85,6 +86,20 @@ static LRESULT CALLBACK editProc(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT_PTR,
     if (m == WM_MOUSEWHEEL) return SendMessageW(d->h, m, wp, lp);
     if (m == WM_SETFOCUS) { d->focus = 0; InvalidateRect(d->h, nullptr, FALSE); }
     if (m == WM_KILLFOCUS) InvalidateRect(d->h, nullptr, FALSE);
+    if (m == WM_PAINT && !d->hint.empty() && !GetWindowTextLengthW(h)) { // Windows' own hint text is hard to read on dark
+        LRESULT r = DefSubclassProc(h, m, wp, lp);
+        HDC dc = GetDC(h);
+        auto o = SelectObject(dc, d->font);
+        RECT q; GetClientRect(h, &q);
+        q.left += (LONG)std::lround(2 * d->s);
+        uint32_t c = theme().dim;
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+        DrawTextW(dc, d->hint.c_str(), -1, &q, DT_SINGLELINE | DT_LEFT | DT_TOP | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, o);
+        ReleaseDC(h, dc);
+        return r;
+    }
     return DefSubclassProc(h, m, wp, lp);
 }
 void Dlg::tab(bool back) {
@@ -200,7 +215,7 @@ static LRESULT CALLBACK dlgProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         d->fieldBr = CreateSolidBrush(cr(t.field));
         return (LRESULT)d->fieldBr;
     }
-    case WM_COMMAND: if (HIWORD(wp) == EN_CHANGE) { d->edited(); InvalidateRect(h, nullptr, FALSE); } return 0;
+    case WM_COMMAND: if (HIWORD(wp) == EN_CHANGE) { if (d->edit) InvalidateRect(d->edit, nullptr, TRUE); d->edited(); InvalidateRect(h, nullptr, FALSE); } return 0;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE) { d->left(); return 0; } if (LOWORD(wp) != WA_INACTIVE && d->edit && IsWindowVisible(d->edit) && !d->focus) { SetFocus(d->edit); return 0; } break;
     case WM_MOUSEMOVE: {
         if (!d->track) { TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, h, 0}; d->track = TrackMouseEvent(&e); }
@@ -313,7 +328,7 @@ void Dlg::create(const std::wstring& title, float w, float ht, HMONITOR mon, con
         edit = CreateWindowExW(0, L"EDIT", text, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, h, (HMENU)1, g_inst, nullptr);
         SetWindowSubclass(edit, editProc, 1, (DWORD_PTR)this);
         SendMessageW(edit, EM_SETLIMITTEXT, 80, 0);
-        if (cue) SendMessageW(edit, EM_SETCUEBANNER, TRUE, (LPARAM)cue);
+        if (cue) hint = cue;
         placeEdit();
         SendMessageW(edit, EM_SETSEL, 0, -1);
     }
@@ -1230,7 +1245,7 @@ struct PickDlg : Dlg {
     }
     void command(int c) override {
         if (c >= ID_ROW) { cur = -1; toggle(c - ID_ROW); return; }
-        if (c == ID_TAB || c == ID_TAB + 1) { fold = c == ID_TAB + 1; SendMessageW(edit, EM_SETCUEBANNER, TRUE, (LPARAM)(fold ? L"Search folders" : L"Search your programs")); SetWindowTextW(edit, L""); filter(); SetFocus(edit); redraw(); return; }
+        if (c == ID_TAB || c == ID_TAB + 1) { fold = c == ID_TAB + 1; hint = fold ? L"Search folders" : L"Search your programs"; SetWindowTextW(edit, L""); filter(); SetFocus(edit); redraw(); return; }
         if (c == ID_CANCEL) { close(); return; }
         auto w = findWallet(wid);
         std::vector<shellx::Added> v;

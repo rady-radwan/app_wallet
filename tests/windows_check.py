@@ -298,15 +298,19 @@ base["items"] = [item("r1", "Notepad", sysd + "notepad.exe"), {**item("r2", "Win
 base.update(name="Ribbon", id="rib", cellsX=0, cellsY=0, w=72, h=280, clear=.4, outline=4, color="2F5BB7", fromRight=True, fromBottom=False, dx=40, dy=30)
 j = saved(); j["wallets"] = [base]; (DATA / "wallets.json").write_text(json.dumps(j), encoding="utf-8")
 clear_desktop(); start()
-x0, y0, x1, y1 = body(tile("Ribbon")); mid = (x0 + x1) / 2; step = (y1 - y0) / 4
-mouse(mid, y0 + step * 1.5); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2); shot("12-pop-out")
-click(mid, y0 + step * .55); time.sleep(3); check("One click on a desktop ribbon icon starts it", running("notepad.exe") and not windows("AppWalletPanel"), str([x[1] for x in windows("AppWalletPanel")]))
+x0, y0, x1, y1 = body(tile("Ribbon")); mid = (x0 + x1) / 2; ys = [(y0 + y1) / 2 + (i - 1.5) * 59.3 for i in range(4)]  # where the four icons are
+mouse(mid, ys[1]); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2); shot("12-pop-out")
+click(mid, ys[0]); time.sleep(3); check("One click on a desktop ribbon icon starts it", running("notepad.exe") and not windows("AppWalletPanel"), str([x[1] for x in windows("AppWalletPanel")]))
 subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True); time.sleep(1)
 before = {x[0] for x in windows("CabinetWClass")}
-click(mid, y0 + step * 1.5); time.sleep(5); new = [x for x in windows("CabinetWClass") if x[0] not in before]
+click(mid, ys[1]); time.sleep(6); new = [x for x in windows("CabinetWClass") if x[0] not in before]
 check("One click on a folder opens it", len(new) == 1, str([x[1] for x in new])); shot("13-folder")
 for x in new: u.PostMessageW(wt.HWND(x[0]), 0x10, 0, 0)
-time.sleep(1); stop()
+time.sleep(1)
+for i in range(12): x0, y0, x1, y1 = body(tile("Ribbon")); drag(x0 + 1, (y0 + y1) / 2, x0 + (-90 if i % 2 == 0 else 90), (y0 + y1) / 2)
+mem = subprocess.run(["tasklist", "/FI", "IMAGENAME eq AppWallet.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.strip().split('","')[-1]
+note("Memory after resizing", mem.strip('"'))
+stop()
 
 un = APP.parent / "Uninstall.exe"
 subprocess.run([str(un), "/S"]); time.sleep(5)

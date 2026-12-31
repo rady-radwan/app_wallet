@@ -58,6 +58,7 @@ struct TextVal { Com<IDWriteTextLayout> l; bool trimmed = false; float h = 0; };
 static std::map<TextKey, TextVal> texts;
 static std::map<std::tuple<int, int, int>, Com<ID2D1Bitmap>> shadows;
 static std::map<std::pair<std::wstring, int>, Com<ID2D1Bitmap>> bitmaps;
+static size_t bitmapPixels = 0; // how much the scaled icons hold together
 static std::map<std::wstring, ImagePtr> images;
 static Com<ID2D1StrokeStyle> dash, roundCap;
 
@@ -172,7 +173,7 @@ void shadow(const RectF& r0, float rad, float blur, float dy, float a) {
     int pad = B + Y, c = pad + std::max(R, B) + B + Y, N = 2 * c + 1;
     auto key = std::make_tuple(R, B, Y);
     if (!shadows.count(key)) {
-        if (shadows.size() > 160) shadows.clear();
+        if (shadows.size() > 48) shadows.clear();
         std::vector<uint32_t> px((size_t)N * N);
         float h = N / 2.f - pad; // half size of the shape, centred in the bitmap
         auto dist = [&](float x, float y) { // distance to the edge of the shape, negative inside
@@ -247,7 +248,7 @@ static TextVal& get(const std::wstring& s, float w, const TextStyle& st) {
     TextKey k{s, (int)std::lround(st.size * 4), st.weight, (int)st.align, st.maxLines, (int)std::lround(w * 4)};
     auto it = texts.find(k);
     if (it != texts.end()) return it->second;
-    if (texts.size() > 1500) texts.clear();
+    if (texts.size() > 600) texts.clear();
     TextVal v;
     bool wrap = st.maxLines > 1;
     v.l = layout(s, w, st, wrap);
@@ -334,9 +335,11 @@ void image(const std::wstring& key, const RectF& r, float a, float cacheSize) {
     auto it = images.find(key);
     if (a <= 0 || it == images.end() || !it->second || !it->second->w) return;
     int n = std::max(1, (int)std::lround((cacheSize > 0 ? cacheSize : r.w()) * S));
+    if (bitmapPixels > 6u << 20) { bitmaps.clear(); bitmapPixels = 0; } // resizing makes many sizes; start again now and then
     auto& b = bitmaps[{key, n}];
     if (!b) {
         auto px = resample(*it->second, n);
+        bitmapPixels += (size_t)n * n;
         auto bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
         if (FAILED(rt->CreateBitmap(D2D1::SizeU(n, n), px.data(), n * 4, bp, b.put()))) return;
     }
