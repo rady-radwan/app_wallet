@@ -320,13 +320,14 @@ static ImagePtr square(ImagePtr m) { // centre non-square pictures
     for (int y = 0; y < m->h; ++y) memcpy(&o->px[(size_t)(y + oy) * n + ox], &m->px[(size_t)y * m->w], m->w * 4);
     return o;
 }
-// Programs that only have a small icon get it back drawn tiny inside a large empty picture
+// Programs that only have a small icon get it back drawn tiny in the middle of a large picture, sometimes inside a thin frame
 static bool tinyInside(const Image& m) {
-    int l = m.w, r = -1, t = m.h, b = -1;
-    for (int y = 0; y < m.h; ++y) for (int x = 0; x < m.w; ++x) if (m.px[(size_t)y * m.w + x] >> 24 > 8) {
+    if (m.w < 200) return false;
+    int l = m.w, r = -1, t = m.h, b = -1, e = m.w / 20; // e: the border, where the frame is
+    for (int y = e; y < m.h - e; ++y) for (int x = e; x < m.w - e; ++x) if (m.px[(size_t)y * m.w + x] >> 24 > 70) {
         l = std::min(l, x); r = std::max(r, x); t = std::min(t, y); b = std::max(b, y);
     }
-    return r >= 0 && m.w >= 200 && std::max(r - l, b - t) + 1 <= m.w * 5 / 16;
+    return r >= 0 && std::max(r - l, b - t) + 1 <= m.w * 5 / 16;
 }
 static ImagePtr factoryIcon(IShellItem* si, int n) {
     Com<IShellItemImageFactory> f;
