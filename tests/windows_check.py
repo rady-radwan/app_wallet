@@ -23,16 +23,20 @@ APP = Path(os.environ["LOCALAPPDATA"]) / "Programs/App Wallet/AppWallet.exe"
 DATA = Path(os.environ["APPDATA"]) / "App Wallet"
 DESK = Path(os.environ["USERPROFILE"]) / "Desktop"
 failed = 0
+report = []
+
+
+def note(name, info):
+    report.append(f"{name}: {info}")
+    print(report[-1], flush=True)
+    (shots / "results.txt").write_text("\n".join(report), encoding="utf-8")
 
 
 def check(name, ok, info=""):
     global failed
     failed += not ok
-    print(f"::{'notice' if ok else 'error'} title={'OK' if ok else 'FAILED'} - {name}::{info or '-'}", flush=True)
-
-
-def note(name, info):
-    print(f"::notice title={name}::{info}", flush=True)
+    note(("OK      " if ok else "FAILED  ") + name, info or "-")
+    if not ok: print(f"::error title=FAILED - {name}::{info or '-'}", flush=True)
 
 
 def shot(name):
@@ -60,7 +64,7 @@ def windows(want):
 
 def body(t):  # the wallet itself inside its window (see PADX, PADT in tiles.cpp)
     s = u.GetDpiForSystem() / 96
-    return t[2] + 22 * s, t[3] + 14 * s, t[4] - 22 * s, t[5] - 56 * s
+    return t[2] + 22 * s, t[3] + 14 * s, t[4] - 22 * s, t[5] - 42 * s
 
 
 def overlaps():
@@ -208,4 +212,5 @@ stop()
 un = APP.parent / "Uninstall.exe"
 subprocess.run([str(un), "/S"]); time.sleep(5)
 check("Uninstall removes the app and keeps the wallets", not APP.exists() and (DATA / "wallets.json").exists())
+print(f"::notice title={sum(r.startswith('OK') for r in report)} checks passed, {failed} failed::" + "%0A".join(report), flush=True)
 sys.exit(1 if failed else 0)

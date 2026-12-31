@@ -14,12 +14,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install the compiler and the installer maker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64 nsis librsvg2-bin python3-pil zip
       - name: Build
         run: ./build.sh && cd build && zip -9 App-Wallet-Setup.zip App-Wallet-Setup.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: App-Wallet-Setup
           path: |
@@ -30,8 +30,8 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with:
           name: App-Wallet-Setup
           path: build
@@ -39,7 +39,7 @@ jobs:
         run: |
           pip install --quiet pillow
           python tests/windows_check.py build/App-Wallet-Setup.exe shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: screenshots
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           name: App-Wallet-Setup
       - name: Publish the installer
