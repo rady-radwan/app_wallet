@@ -23,12 +23,13 @@ APP = Path(os.environ["LOCALAPPDATA"]) / "Programs/App Wallet/AppWallet.exe"
 DATA = Path(os.environ["APPDATA"]) / "App Wallet"
 DESK = Path(os.environ["USERPROFILE"]) / "Desktop"
 failed = 0
+grabbed = ""
 report = []
 
 
 def note(name, info):
     report.append(f"{name}: {info}")
-    print(report[-1], flush=True)
+    print(report[-1].encode('ascii', 'replace').decode(), flush=True)
     (shots / "results.txt").write_text("\n".join(report), encoding="utf-8")
 
 
@@ -94,6 +95,9 @@ def key(*vks):
 
 
 def drag(x0, y0, x1, y1):
+    global grabbed
+    mouse(x0, y0); time.sleep(.2)
+    grabbed = f"took hold of {cls(top_at(x0, y0))} [{title(top_at(x0, y0))}]"
     mouse(x0, y0, (2,))
     for i in range(1, 11): mouse(x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10); u.mouse_event(1, 0, 0, 0, 0)
     time.sleep(.2); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
@@ -153,14 +157,14 @@ check("Overlapping wallets were separated", overlaps() == 0, str([tuple(map(roun
 # --- dragging one onto the other
 a, b = centre(tile("werwre")), centre(tile("Engineering Programs"))
 drag(*a, a[0] - 300, a[1] + 250); moved = centre(tile("werwre"))
-check("A wallet can be dragged", abs(moved[0] - a[0] + 300) < 14 and abs(moved[1] - a[1] - 250) < 14, f"{a} -> {moved}")
+check("A wallet can be dragged", abs(moved[0] - a[0] + 300) < 14 and abs(moved[1] - a[1] - 250) < 14, f"{a} -> {moved}, {grabbed}")
 drag(*moved, *b); shot("2-dropped-on-another")
 check("Dropping a wallet on another keeps them apart", overlaps() == 0, str([tuple(map(round, body(x))) for x in windows("AppWalletTile")]))
 
 # --- resizing by the lower left corner
 c = centre(tile("werwre")); drag(*c, 500, 330)
 x0, y0, x1, y1 = body(tile("werwre")); drag(x0 + 2, y1 - 2, x0 - 90, y1 + 60)
-n = body(tile("werwre")); check("Dragging a corner resizes a wallet", n[0] < x0 - 70 and n[3] > y1 + 40 and abs(n[2] - x1) < 2, f"{(x0, y0, x1, y1)} -> {n}")
+n = body(tile("werwre")); check("Dragging a corner resizes a wallet", n[0] < x0 - 70 and n[3] > y1 + 40 and abs(n[2] - x1) < 2, f"{(x0, y0, x1, y1)} -> {n}, {grabbed}")
 
 shot("2b-resized")
 
@@ -168,7 +172,7 @@ shot("2b-resized")
 before = len(saved()["wallets"][1]["items"])
 drag(39, (sp >> 16 & 0xFFFF) + 26, *centre(tile("werwre"))); time.sleep(2); shot("2c-icon-dropped")
 after = saved()["wallets"][1]["items"]
-check("A desktop icon can be dropped on a wallet", len(after) == before + 1, str([x["name"] for x in after]))
+check("A desktop icon can be dropped on a wallet", len(after) == before + 1, f"{[x['name'] for x in after]}, {grabbed}")
 
 # --- behind windows, but visible with Win+D
 subprocess.Popen(["mspaint.exe"] if Path(sysd + "mspaint.exe").exists() else ["notepad.exe"]); time.sleep(4)
@@ -227,5 +231,5 @@ stop()
 un = APP.parent / "Uninstall.exe"
 subprocess.run([str(un), "/S"]); time.sleep(5)
 check("Uninstall removes the app and keeps the wallets", not APP.exists() and (DATA / "wallets.json").exists())
-print(f"::notice title={sum(r.startswith('OK') for r in report)} checks passed, {failed} failed::" + "%0A".join(report), flush=True)
+print(f"::notice title={sum(r.startswith('OK') for r in report)} checks passed, {failed} failed::" + "%0A".join(report).encode("ascii", "replace").decode(), flush=True)
 sys.exit(1 if failed else 0)
