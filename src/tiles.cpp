@@ -131,8 +131,10 @@ void Tile::draw() {
     gfx::begin(surf, s);
     RectF b = body();
     if (!open) {
-        RectF plate;
-        drawWalletShape(*w, b, 0, b, hover, hot, &plate);
+        // Windows passes clicks through fully transparent pixels. This invisible square (1/255) lets the
+        // mouse take hold of the round corners and the edges as well.
+        gfx::fillRound(b.inset(-5), 0, 0x808080, .006f);
+        drawWalletShape(*w, b, 0, b, hover, hot, nullptr);
         Theme t = themeOf(*w);
         uint32_t sign = t.dark ? mix(w->color, 0xFFFFFF, .45f) : w->color;
         if (w->items.empty()) {
