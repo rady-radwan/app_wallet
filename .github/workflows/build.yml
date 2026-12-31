@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: ['try/windows']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -29,6 +29,8 @@ jobs:
   windows-check:
     needs: build
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -39,11 +41,11 @@ jobs:
         run: |
           pip install --quiet pillow
           python tests/windows_check.py build/App-Wallet-Setup.exe shots
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with:
-          name: screenshots
-          path: shots
+      - if: always()
+        shell: bash
+        run: |
+          cd shots && git init -q -b try/shots && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm shots
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" try/shots
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
