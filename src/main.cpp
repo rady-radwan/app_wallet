@@ -62,7 +62,7 @@ void peekWallets() {
 }
 
 // ---- shared actions ------------------------------------------------------
-void requestIcons(const Wallet& w) { for (auto& i : w.items) iconRequest(i.id, i.target, i.shell, i.copy); }
+void requestIcons(const Wallet& w) { for (auto& i : w.items) iconRequest(i.id, i.target, i.shell, i.copy, false, i.icon); }
 
 int addToWallet(WalletPtr w, std::vector<shellx::Added>& add) {
     auto job = new AfterDrop{w->id, {}, {}};
@@ -78,18 +78,104 @@ int addToWallet(WalletPtr w, std::vector<shellx::Added>& add) {
     requestIcons(*w);
     if (n) saveStore();
     refreshWallet(w->id);
+    lookChangedOutside();
     if (job->files.empty()) delete job; else PostMessageW(g_main, WM_APP_AFTERDROP, 0, (LPARAM)job);
     return n;
 }
+// Removed icons are kept until the app closes, so "Undo" can bring them back
+struct Removed { std::wstring wallet; Item it; size_t at; };
+static std::vector<Removed> trash;
+static void emptyTrash(size_t keep) { while (trash.size() > keep) { shellx::dropCopy(trash.front().it); iconForget(trash.front().it.id); trash.erase(trash.begin()); } }
 void removeItem(WalletPtr w, const std::wstring& id) {
     for (size_t i = 0; i < w->items.size(); ++i) if (w->items[i].id == id) {
-        shellx::dropCopy(w->items[i]);
-        iconForget(id);
+        trash.push_back({w->id, w->items[i], i});
+        emptyTrash(40);
         w->items.erase(w->items.begin() + i);
         saveStore();
+        panelRemoved(w->id);
         refreshWallet(w->id);
+        lookChangedOutside();
         return;
     }
+}
+bool canUndoRemove(const std::wstring& id, std::wstring* name) {
+    for (size_t i = trash.size(); i--;) if (trash[i].wallet == id) { if (name) *name = trash[i].it.name; return true; }
+    return false;
+}
+void undoRemove(const std::wstring& id) {
+    auto w = findWallet(id);
+    for (size_t i = trash.size(); i-- && w;) if (trash[i].wallet == id) {
+        w->items.insert(w->items.begin() + std::min(trash[i].at, w->items.size()), trash[i].it);
+        trash.erase(trash.begin() + i);
+        break;
+    }
+    if (w) requestIcons(*w);
+    saveStore();
+    refreshWallet(id);
+    lookChangedOutside();
+}
+void moveItems(WalletPtr from, WalletPtr to, const std::vector<std::wstring>& ids) {
+    if (!from || !to || from == to) return;
+    for (auto& id : ids) for (size_t i = 0; i < from->items.size(); ++i) if (from->items[i].id == id) {
+        to->items.push_back(from->items[i]);
+        from->items.erase(from->items.begin() + i);
+        break;
+    }
+    saveStore();
+    refreshWallet(from->id);
+    refreshWallet(to->id);
+    lookChangedOutside();
+}
+void startItem(const std::wstring& wid, const std::wstring& iid, bool admin) {
+    auto i = findItem(wid, iid);
+    if (!i) return;
+    ++i->uses;
+    SetTimer(g_main, 6, 1500, nullptr); // counted for "Most used first", saved a moment later
+    shellx::launch(*i, admin, wid);
+}
+void startAll(WalletPtr w) {
+    size_t n = w->items.size();
+    if (!n) return;
+    if (n > 4 && askChoice(L"Start all " + std::to_wstring(n) + L" at once?", L"Everything in \x201C" + w->name + L"\x201D opens together. That can take a while with large programs.", {L"Start all", L"Cancel"}, 1, L"", nullptr) != 0) return;
+    std::vector<std::wstring> ids;
+    for (auto& i : w->items) ids.push_back(i.id);
+    closePanels();
+    for (auto& i : ids) startItem(w->id, i);
+}
+void addFiles(WalletPtr w, bool folders, HWND owner) {
+    if (!owner) { closePanels(); SetForegroundWindow(g_main); }
+    std::vector<shellx::Added> v;
+    std::wstring id = w->id;
+    for (auto& p : shellx::browse(owner, folders)) { shellx::Added a; if (shellx::fromPath(p, a)) v.push_back(a); }
+    if (v.empty() || !findWallet(id)) return;
+    addToWallet(w, v);
+    if (!owner) openWallet(id);
+}
+static void duplicateWallet(WalletPtr w) {
+    auto x = std::make_shared<Wallet>(*w);
+    x->id = newId(); x->name = w->name + L" copy"; x->placed = false;
+    for (auto& i : x->items) {
+        i.id = newId(); i.fromDesktop = false; i.uses = 0;
+        if (i.copy.empty()) continue;
+        std::wstring n = i.id + PathFindExtensionW(i.copy.c_str());
+        i.copy = CopyFileW((shortcutsDir() + L"\\" + i.copy).c_str(), (shortcutsDir() + L"\\" + n).c_str(), FALSE) ? n : L"";
+    }
+    g_wallets.push_back(x);
+    requestIcons(*x);
+    rebuildTiles();
+    saveStore();
+    lookChangedOutside();
+}
+static bool hotOk = true;
+bool hotkeyWorks() { return hotOk; }
+static void takeKeys() { // quick search from anywhere
+    UnregisterHotKey(g_main, 1);
+    hotOk = !g_settings.hotkey || RegisterHotKey(g_main, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, g_settings.hotkey == 1 ? VK_SPACE : 'W');
+}
+void applySettings() {
+    takeKeys();
+    saveStore();
+    for (auto& w : g_wallets) refreshWallet(w->id);
 }
 static void deleteWallet(WalletPtr w) {
     bool moved = false;
@@ -100,8 +186,8 @@ static void deleteWallet(WalletPtr w) {
     if (askChoice(L"Delete \x201C" + w->name + L"\x201D?", t, {L"Delete wallet", L"Cancel"}, 1, n ? L"Put its icons on the desktop" : L"", &back, true) != 0) return;
     if (n && back) for (auto& i : w->items) shellx::putOnDesktop(i);
     for (auto& i : w->items) { shellx::dropCopy(i); iconForget(i.id); }
-    closePanels();
     g_wallets.erase(std::remove(g_wallets.begin(), g_wallets.end(), w), g_wallets.end());
+    panelRefresh(w->id); // closes its open window
     saveStore();
     rebuildTiles();
     lookChangedOutside();
@@ -135,8 +221,9 @@ static void afterDrop(AfterDrop* p) {
 
 // ---- menus ---------------------------------------------------------------
 static const struct { int x, y; const wchar_t* name; } kSizes[] = {{1, 1, L"One desktop icon"}, {2, 1, L"Two icons, side by side"}, {1, 2, L"Two icons, one above the other"}, {2, 2, L"Four icons"}};
-enum { M_OPEN = 1, M_ADD, M_BROWSE, M_EDIT, M_TOP, M_NEW, M_DELETE, M_QUIT, M_START, M_LOCK, M_SHOW, M_ADMIN, M_LOC, M_RENAME, M_DESK, M_REMOVE, M_LOOKALL,
-       M_SIZE = 40, M_THEME = 50, M_DROP = 60, M_MOVE = 1000, M_LIST = 3000 };
+enum { M_OPEN = 1, M_ADD, M_BROWSE, M_EDIT, M_TOP, M_NEW, M_DELETE, M_QUIT, M_SHOW, M_ADMIN, M_LOC, M_RENAME, M_DESK, M_REMOVE, M_LOOKALL,
+       M_MAIN, M_FOLDER, M_ALL, M_COPY, M_ICON, M_OWNICON, M_FIND, M_NAME, M_SETTINGS, M_FIT, M_AZ, M_USED, M_FOLDERS, M_BACK,
+       M_SIZE = 40, M_MOVE = 1000, M_LIST = 3000 };
 static void add(HMENU m, UINT id, const std::wstring& s, bool check = false, bool gray = false) { AppendMenuW(m, MF_STRING | (check ? MF_CHECKED : 0) | (gray ? MF_GRAYED : 0), id, s.c_str()); }
 static void addRadio(HMENU m, UINT id, const wchar_t* s, bool on) {
     MENUITEMINFOW i{sizeof i};
@@ -156,46 +243,62 @@ static int track(HMENU m, POINT p, HWND owner) {
     panelHold(false);
     return c;
 }
-static HMENU settingsMenu() {
-    HMENU m = CreatePopupMenu(), th = CreatePopupMenu(), dr = CreatePopupMenu();
-    addRadio(th, M_THEME, L"Same as Windows", g_settings.theme == 0);
-    addRadio(th, M_THEME + 1, L"Light", g_settings.theme == 1);
-    addRadio(th, M_THEME + 2, L"Dark", g_settings.theme == 2);
-    addRadio(dr, M_DROP, L"Ask me", g_settings.desktopIcons == 0);
-    addRadio(dr, M_DROP + 1, L"Take it off the desktop", g_settings.desktopIcons == 1);
-    addRadio(dr, M_DROP + 2, L"Keep it on the desktop", g_settings.desktopIcons == 2);
-    add(m, M_START, L"Start with Windows", shellx::startsWithWindows());
-    add(m, M_LOCK, L"Lock wallet positions and sizes", g_settings.locked);
-    sub(m, th, L"Light or dark");
-    sub(m, dr, L"After adding a desktop icon");
-    return m;
-}
 static bool settingsCommand(int c) {
-    if (c == M_START) shellx::setStartWithWindows(!shellx::startsWithWindows());
-    else if (c == M_LOCK) { g_settings.locked = !g_settings.locked; saveStore(); }
-    else if (c >= M_THEME && c < M_THEME + 3) { g_settings.theme = c - M_THEME; saveStore(); closePanels(); layoutTiles(); }
-    else if (c >= M_DROP && c < M_DROP + 3) { g_settings.desktopIcons = c - M_DROP; saveStore(); }
-    else if (c == M_NEW) newWallet();
+    if (c == M_NEW) newWallet();
     else if (c == M_LOOKALL) editLook(L"");
+    else if (c == M_MAIN) openMain(Page::Programs);
+    else if (c == M_SETTINGS) openMain(Page::Settings);
+    else if (c == M_FIND) quickSearch();
     else if (c == M_QUIT) DestroyWindow(g_main);
     else return false;
     return true;
+}
+void showSortMenu(WalletPtr w, POINT pt, HWND owner) {
+    static std::map<std::wstring, std::vector<std::wstring>> before; // the order before sorting
+    HMENU m = CreatePopupMenu();
+    add(m, M_AZ, L"By name, A to Z");
+    add(m, M_USED, L"Most used first");
+    add(m, M_FOLDERS, L"Folders first");
+    if (before.count(w->id)) { sep(m); add(m, M_BACK, L"Back to my order"); }
+    int c = track(m, pt, owner);
+    if (!c || !findWallet(w->id)) return;
+    auto& v = w->items;
+    if (c == M_BACK) {
+        auto o = before[w->id];
+        auto rank = [&](const Item& i) { return std::find(o.begin(), o.end(), i.id) - o.begin(); };
+        std::stable_sort(v.begin(), v.end(), [&](const Item& a, const Item& b) { return rank(a) < rank(b); });
+        before.erase(w->id);
+    } else {
+        if (!before.count(w->id)) for (auto& i : v) before[w->id].push_back(i.id);
+        std::stable_sort(v.begin(), v.end(), [&](const Item& a, const Item& b) {
+            if (c == M_USED) return a.uses > b.uses;
+            if (c == M_FOLDERS) return a.folder > b.folder;
+            return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+        });
+    }
+    saveStore();
+    refreshWallet(w->id);
+    lookChangedOutside();
 }
 void showWalletMenu(WalletPtr w, POINT pt, HWND owner) {
     HMENU m = CreatePopupMenu(), sz = CreatePopupMenu();
     if (!panelOpenFor(w->id)) { add(m, M_OPEN, L"Open"); SetMenuDefaultItem(m, M_OPEN, FALSE); }
     add(m, M_ADD, L"Add programs\x2026");
+    add(m, M_FOLDER, L"Add folders\x2026");
     add(m, M_BROWSE, L"Add a file\x2026");
+    if (w->items.size() > 1) add(m, M_ALL, L"Start all programs");
     sep(m);
     add(m, M_EDIT, L"Name, look and size\x2026");
     for (int i = 0; i < 4; ++i) addRadio(sz, M_SIZE + i, kSizes[i].name, w->cellsX == kSizes[i].x && w->cellsY == kSizes[i].y);
     sub(m, sz, L"Size");
+    if (w->openCols || w->openRows) add(m, M_FIT, L"Fit the open wallet to its icons");
     add(m, M_TOP, L"Keep in front of other windows", w->onTop);
+    add(m, M_COPY, L"Duplicate wallet");
     add(m, M_DELETE, L"Delete wallet\x2026");
     sep(m);
     add(m, M_NEW, L"New wallet\x2026");
-    add(m, M_LOOKALL, L"Look of all wallets\x2026");
-    sub(m, settingsMenu(), L"Settings");
+    add(m, M_MAIN, L"Open " APP_NAME L" window");
+    add(m, M_SETTINGS, L"Settings\x2026");
     add(m, M_QUIT, L"Quit " APP_NAME);
     int c = track(m, pt, owner);
     if (!findWallet(w->id)) return;
@@ -203,15 +306,12 @@ void showWalletMenu(WalletPtr w, POINT pt, HWND owner) {
     case 0: return;
     case M_OPEN: openWallet(w->id); return;
     case M_ADD: pickPrograms(w); return;
-    case M_BROWSE: {
-        closePanels();
-        SetForegroundWindow(g_main);
-        std::vector<shellx::Added> v;
-        for (auto& p : shellx::browse(nullptr)) { shellx::Added a; if (shellx::fromPath(p, a)) v.push_back(a); }
-        if (!v.empty() && findWallet(w->id)) { addToWallet(w, v); openWallet(w->id); }
-        return;
-    }
+    case M_BROWSE: addFiles(w, false, nullptr); return;
+    case M_FOLDER: pickPrograms(w, true); return;
+    case M_ALL: startAll(w); return;
+    case M_COPY: closePanels(); duplicateWallet(w); return;
     case M_EDIT: editLook(w->id); return;
+    case M_FIT: w->openCols = w->openRows = 0; saveStore(); refreshWallet(w->id); return;
     case M_TOP: w->onTop = !w->onTop; saveStore(); applyZOrder(); return;
     case M_DELETE: deleteWallet(w); return;
     }
@@ -231,10 +331,12 @@ void showItemMenu(WalletPtr w, const std::wstring& id, POINT pt, HWND owner) {
     if (it.id.empty()) return;
     HMENU m = CreatePopupMenu(), mv = CreatePopupMenu();
     add(m, M_OPEN, L"Open"); SetMenuDefaultItem(m, M_OPEN, FALSE);
-    add(m, M_ADMIN, L"Run as administrator");
+    if (!it.folder) add(m, M_ADMIN, L"Run as administrator");
     add(m, M_LOC, L"Open file location");
     sep(m);
     add(m, M_RENAME, L"Rename\x2026");
+    add(m, M_ICON, L"Change icon\x2026");
+    if (!it.icon.empty()) add(m, M_OWNICON, L"Use its own icon again");
     UINT k = 0;
     std::vector<WalletPtr> others;
     for (auto& o : g_wallets) if (o != w) { others.push_back(o); add(mv, M_MOVE + k++, amp(o->name)); }
@@ -244,33 +346,35 @@ void showItemMenu(WalletPtr w, const std::wstring& id, POINT pt, HWND owner) {
     add(m, M_REMOVE, L"Remove from this wallet");
     int c = track(m, pt, owner);
     if (!findWallet(w->id)) return;
-    if (c == M_OPEN || c == M_ADMIN) { shellx::launch(it, c == M_ADMIN, w->id); closePanels(); }
+    if (c == M_OPEN || c == M_ADMIN) { if (g_settings.closeAfter) closePanels(); startItem(w->id, id, c == M_ADMIN); }
+    else if (c == M_ICON || c == M_OWNICON) {
+        panelHold(true);
+        bool ok = c == M_OWNICON || shellx::pickIcon(owner == g_main ? nullptr : owner, it);
+        panelHold(false);
+        auto p = findItem(w->id, id);
+        if (!ok || !p) return;
+        p->icon = c == M_OWNICON ? L"" : it.icon;
+        iconForget(id);
+        requestIcons(*w);
+        saveStore();
+        refreshWallet(w->id);
+    }
     else if (c == M_LOC) { closePanels(); shellx::openLocation(it); }
     else if (c == M_RENAME) renameItem(w, id);
     else if (c == M_DESK) shellx::putOnDesktop(it);
     else if (c == M_REMOVE) removeItem(w, id);
-    else if (c >= M_MOVE && c < M_MOVE + (int)others.size()) {
-        auto o = others[c - M_MOVE];
-        for (size_t i = 0; i < w->items.size(); ++i) if (w->items[i].id == id) {
-            o->items.push_back(w->items[i]);
-            w->items.erase(w->items.begin() + i);
-            break;
-        }
-        saveStore();
-        refreshWallet(w->id);
-        refreshWallet(o->id);
-    }
+    else if (c >= M_MOVE && c < M_MOVE + (int)others.size()) moveItems(w, others[c - M_MOVE], {id});
 }
 static void trayMenu() {
     POINT p; GetCursorPos(&p);
     HMENU m = CreatePopupMenu();
-    add(m, M_SHOW, L"Show wallets"); SetMenuDefaultItem(m, M_SHOW, FALSE);
+    add(m, M_MAIN, L"Open " APP_NAME); SetMenuDefaultItem(m, M_MAIN, FALSE);
+    if (!g_wallets.empty()) { add(m, M_SHOW, L"Bring wallets to the front"); add(m, M_FIND, L"Search programs\x2026"); }
     add(m, M_NEW, L"New wallet\x2026");
     if (!g_wallets.empty()) sep(m);
     for (size_t i = 0; i < g_wallets.size() && i < 30; ++i) add(m, M_LIST + (UINT)i, amp(g_wallets[i]->name));
     sep(m);
-    if (!g_wallets.empty()) add(m, M_LOOKALL, L"Look of all wallets\x2026");
-    sub(m, settingsMenu(), L"Settings");
+    add(m, M_SETTINGS, L"Settings\x2026");
     add(m, M_QUIT, L"Quit " APP_NAME);
     int c = track(m, p, g_main);
     if (c == M_SHOW) peekWallets();
@@ -291,13 +395,14 @@ static void tray(DWORD op) {
 // ---- main window (hidden) ------------------------------------------------
 static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (m == msgTaskbar && msgTaskbar) { tray(NIM_ADD); showingDesktop = false; sendToDesktop(probe); refreshCell(); layoutTiles(); applyZOrder(); return 0; } // Explorer restarted
-    if (m == msgShow && msgShow) { peekWallets(); return 0; }
+    if (m == msgShow && msgShow) { openMain(Page::Programs); return 0; } // started again from the Start menu
     if (m == msgQuit && msgQuit) { DestroyWindow(h); return 0; }
     switch (m) {
     case WM_APP_TRAY:
-        if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) peekWallets();
+        if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) openMain(Page::Programs);
         else if (LOWORD(lp) == WM_CONTEXTMENU) trayMenu();
         return 0;
+    case WM_HOTKEY: quickSearch(); return 0;
     case WM_APP_ICON: {
         std::unique_ptr<IconResult> r((IconResult*)lp);
         iconStore(r->key, r->img);
@@ -321,7 +426,8 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == 2) { checkDesktop(); healTiles(); }
         else if (wp == 3) { KillTimer(h, 3); checkDesktop(); if (refreshCell()) layoutTiles(); }
-        else if (wp == 4) { KillTimer(h, 4); for (auto& w : g_wallets) refreshWallet(w->id); }
+        else if (wp == 4) { KillTimer(h, 4); for (auto& w : g_wallets) refreshWallet(w->id); lookChangedOutside(); }
+        else if (wp == 6) { KillTimer(h, 6); saveStore(); }
         else if (wp == 5) { KillTimer(h, 5); refreshCell(); closePanels(); layoutTiles(); applyZOrder(); }
         return 0;
     case WM_SETTINGCHANGE:
@@ -330,7 +436,8 @@ static LRESULT CALLBACK mainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE: SetTimer(h, 5, 600, nullptr); return 0; // screens plugged in or out
     case WM_ENDSESSION: if (wp) saveStore(); return 0;
-    case WM_DESTROY: tray(NIM_DELETE); PostQuitMessage(0); return 0;
+    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_DESTROY: if (!g_wallets.empty()) saveStore(); emptyTrash(0); UnregisterHotKey(h, 1); tray(NIM_DELETE); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -347,12 +454,30 @@ static void darkMenus() { // menus follow the Windows dark setting (1903 and lat
     }
 }
 
+// AppWallet.exe --report file: writes what the app sees on this PC, for tests and for finding problems
+static void report(const std::wstring& file) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    refreshCell();
+    SIZE c = iconSpacing();
+    std::wstring o = L"version " APP_VERSION L"\r\nspacing " + std::to_wstring(c.cx) + L" " + std::to_wstring(c.cy) + L"\r\n";
+    for (auto& r : shellx::desktopIcons()) o += L"icon " + std::to_wstring((int)r.l) + L" " + std::to_wstring((int)r.t) + L" " + std::to_wstring((int)r.w()) + L"\r\n";
+    for (auto& f : shellx::listFolders()) o += L"folder " + f.name + L" = " + f.target + L"\r\n";
+    o += L"programs " + std::to_wstring(shellx::listPrograms().size()) + L"\r\n";
+    std::string b(WideCharToMultiByte(CP_UTF8, 0, o.data(), (int)o.size(), nullptr, 0, nullptr, nullptr), 0);
+    WideCharToMultiByte(CP_UTF8, 0, o.data(), (int)o.size(), b.data(), (int)b.size(), nullptr, nullptr);
+    HANDLE f = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD n = 0;
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, b.data(), (DWORD)b.size(), &n, nullptr); CloseHandle(f); }
+    CoUninitialize();
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
     g_inst = inst;
     msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
     msgShow = RegisterWindowMessageW(L"AppWallet.Show");
     msgQuit = RegisterWindowMessageW(L"AppWallet.Quit");
     bool quit = wcsstr(cmd, L"--quit") != nullptr, autostart = wcsstr(cmd, L"--autostart") != nullptr;
+    if (auto r = wcsstr(cmd, L"--report ")) { report(r + 9); return 0; }
     HANDLE one = CreateMutexW(nullptr, FALSE, L"Local\\AppWallet.Running");
     if (GetLastError() == ERROR_ALREADY_EXISTS || quit) {
         HWND o = FindWindowW(L"AppWalletMain", nullptr);
@@ -389,7 +514,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
     tray(NIM_ADD);
     hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, onForeground, 0, 0, WINEVENT_OUTOFCONTEXT);
     SetTimer(g_main, 2, 800, nullptr);
-    if (g_wallets.empty() && !autostart) newWallet(); // first start
+    takeKeys();
+    if (!autostart) { if (g_wallets.empty()) newWallet(); else openMain(Page::Programs); } // started by the person: show the window
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }

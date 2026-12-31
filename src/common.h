@@ -32,7 +32,7 @@
 #include <vector>
 
 #define APP_NAME L"App Wallet"
-#define APP_VERSION L"1.1.0"
+#define APP_VERSION L"1.2.0"
 #define APP_ID L"RadyRadwan.AppWallet"
 
 // ---- small COM pointer ---------------------------------------------------
@@ -82,6 +82,9 @@ struct Item {
     std::wstring copy;       // our own copy of a .lnk/.url (file name in the shortcuts folder)
     bool shell = false;      // Store app or other shell object with no file path
     bool fromDesktop = false; // its desktop icon was sent to the Recycle Bin when it was added
+    bool folder = false;
+    std::wstring icon;       // chosen by the person: "file|number", empty = its own icon
+    int uses = 0;            // how often it was started from a wallet
 };
 struct Look {                // everything about how a closed wallet looks
     uint32_t color = 0x2F5BB7;
@@ -93,11 +96,14 @@ struct Look {                // everything about how a closed wallet looks
     float corner = .47f;           // 0 square ... 1 round
     int back = 0;                  // background: 0 automatic, 1 light, 2 dark
     bool showName = true;
+    int click = 0;                 // a click on an icon of the closed wallet: 0 automatic, 1 starts it, 2 opens the wallet
+    float openIcon = 48;           // icon size in the open wallet
 };
 struct Wallet : Look {
     std::wstring id;
     std::wstring name;
     bool onTop = false;
+    int openCols = 0, openRows = 0; // size of the open wallet in icons, 0 = automatic
     Look& look() { return *this; }
     const Look& look() const { return *this; }
     // position: distance (at 100 % scale) of the tile from the nearest edges of its screen
@@ -113,11 +119,16 @@ struct Settings {
     int theme = 0;           // 0 follow Windows, 1 light, 2 dark
     int desktopIcons = 0;    // after adding a desktop shortcut: 0 ask, 1 remove from desktop, 2 keep
     bool locked = false;     // wallets can't be dragged
+    bool snap = true;        // moving and resizing line up with desktop icons and other wallets
+    bool ribbon = true;      // tool buttons in the open wallet
+    bool closeAfter = true;  // the open wallet closes when a program is started
+    int hotkey = 1;          // quick search: 0 off, 1 Ctrl+Alt+Space, 2 Ctrl+Alt+W
 };
 
 struct Program {             // one entry of the "installed programs" list
     std::wstring name, target;
     bool shell = false;
+    std::wstring note;       // shown under the name, such as a folder's path
 };
 
 extern std::vector<WalletPtr> g_wallets;
@@ -132,6 +143,9 @@ std::wstring newId();
 bool loadStore();            // false when nothing has been saved yet
 bool saveStore();
 WalletPtr findWallet(const std::wstring& id);
+Item* findItem(const std::wstring& walletId, const std::wstring& itemId);
+bool backupTo(const std::wstring& file);      // everything, shortcuts included, in one file
+bool restoreFrom(const std::wstring& file, bool replace);
 
 // ---- images / drawing ----------------------------------------------------
 struct Image { int w = 0, h = 0; std::vector<uint32_t> px; }; // premultiplied BGRA
@@ -182,12 +196,20 @@ void clip(const RectF& r);
 void unclip();
 void present(HWND h, Surface& s, POINT pos);  // UpdateLayeredWindow
 }
+struct Tip {                  // a tooltip that follows what is under the mouse
+    HWND h = nullptr; std::wstring text;
+    void set(HWND owner, const std::wstring& t, float scale);
+    void kill() { if (h) DestroyWindow(h); h = nullptr; text.clear(); }
+    ~Tip() { kill(); }
+};
+enum class Glyph { Programs, Folder, File, Rename, Remove, Sort, Look, Pin, Close, More, Search, Gear, Plus, OpenAll, Undo };
+void drawGlyph(Glyph g, float cx, float cy, uint32_t rgb, float a, bool on = false);
 uint32_t mix(uint32_t a, uint32_t b, float t);
 uint32_t onColor(uint32_t bg); // white or near-black, whichever reads better
 
 // icon cache; loads in the background
 bool iconReady(const std::wstring& key);
-void iconRequest(const std::wstring& key, const std::wstring& target, bool shell, const std::wstring& copy, bool urgent = false);
+void iconRequest(const std::wstring& key, const std::wstring& target, bool shell, const std::wstring& copy, bool urgent = false, const std::wstring& own = L"");
 void iconForget(const std::wstring& key);
 void iconStore(const std::wstring& key, ImagePtr img); // main thread, when loaded
 ImagePtr iconGet(const std::wstring& key);
@@ -207,9 +229,14 @@ void openLocation(const Item& it);
 bool putOnDesktop(const Item& it);
 bool recycle(const std::vector<std::wstring>& files);
 void dropCopy(const Item& it);
-ImagePtr loadIcon(const std::wstring& target, bool shell, const std::wstring& copy);
+ImagePtr loadIcon(const std::wstring& target, bool shell, const std::wstring& copy, const std::wstring& own = L"");
 std::vector<Program> listPrograms();
-std::vector<std::wstring> browse(HWND owner);
+std::vector<Program> listFolders();
+std::vector<std::wstring> browse(HWND owner, bool folders = false);
+std::wstring browseSave(HWND owner, const std::wstring& name);
+std::wstring browseOpen(HWND owner);
+bool pickIcon(HWND owner, Item& it);                          // lets the person choose another icon
+std::vector<RectF> desktopIcons();                            // where the desktop's icon pictures are, pixels
 bool startsWithWindows();
 void setStartWithWindows(bool on);
 }
@@ -243,7 +270,16 @@ int addToWallet(WalletPtr w, std::vector<shellx::Added>& add);   // returns how 
 void requestIcons(const Wallet& w);
 void showWalletMenu(WalletPtr w, POINT pt, HWND owner);
 void showItemMenu(WalletPtr w, const std::wstring& itemId, POINT pt, HWND owner);
-void removeItem(WalletPtr w, const std::wstring& itemId);
+void removeItem(WalletPtr w, const std::wstring& itemId);          // can be undone until the app closes
+bool canUndoRemove(const std::wstring& walletId, std::wstring* name = nullptr);
+void undoRemove(const std::wstring& walletId);
+void moveItems(WalletPtr from, WalletPtr to, const std::vector<std::wstring>& ids);
+void startItem(const std::wstring& walletId, const std::wstring& itemId, bool asAdmin = false);
+void startAll(WalletPtr w);
+void showSortMenu(WalletPtr w, POINT pt, HWND owner);
+void addFiles(WalletPtr w, bool folders, HWND owner);
+void applySettings();                               // after a change in the settings page
+bool hotkeyWorks();
 void peekWallets();
 bool walletsInFront();                              // desktop is showing, or "show wallets" was used
 float scaleOf(HMONITOR m);
@@ -258,7 +294,11 @@ RectF tileLabel(const RectF& tile);                 // box for the name under a 
 float panelSide(const Look& w);                     // outline thickness of the open wallet
 void drawWalletShape(const Look& w, const RectF& frame, float e, const RectF& tile, float hover, bool dropHot, RectF* plateOut);
 std::vector<RectF> previewSlots(const Look& w, int items, const RectF& tile); // where the small icons go in a closed wallet
+bool clickStarts(const Look& w, const std::vector<RectF>& slots, const RectF& body); // do the icons of the closed wallet start programs?
 void healTiles();
+void lineUpTiles();                                 // all wallets in neat columns at the right side
+SIZE iconSpacing();                                 // pixels
+float panelHead();                                  // height of the open wallet's title and ribbon
 void applyZOrder();
 
 // panel.cpp
@@ -267,14 +307,18 @@ void raisePanels();
 bool panelExists(const std::wstring& id);           // open or still closing
 bool panelOpenFor(const std::wstring& id);
 void panelRefresh(const std::wstring& id);
+void panelRemoved(const std::wstring& id);          // offers "Undo" for a few seconds
 void panelHold(bool on);                            // keep the panel open while one of our menus is up
 
 // dialogs.cpp
 void newWallet();
-void editLook(const std::wstring& id);              // empty = all wallets
+enum class Page { Programs, Look, Settings };
+void openMain(Page page, const std::wstring& walletId = L"", bool all = false); // the program's own window
+inline void editLook(const std::wstring& id) { openMain(Page::Look, id, id.empty()); }
+void quickSearch();
 void lookChangedOutside();                          // a wallet was resized, moved or deleted while the look window is open
 void renameItem(WalletPtr w, const std::wstring& itemId);
-void pickPrograms(WalletPtr w);
+void pickPrograms(WalletPtr w, bool folders = false);
 void pickerPrograms(std::vector<Program>* list);
 void pickerIcon();
 bool anyDialogOpen();

@@ -94,13 +94,15 @@ def key(*vks):
     time.sleep(.1)
 
 
-def drag(x0, y0, x1, y1):
+def drag(x0, y0, x1, y1, hold=None):
     global grabbed
     mouse(x0, y0); time.sleep(.2)
     grabbed = f"took hold of {cls(top_at(x0, y0))} [{title(top_at(x0, y0))}]"
     mouse(x0, y0, (2,))
     for i in range(1, 11): mouse(x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10); u.mouse_event(1, 0, 0, 0, 0)
-    time.sleep(.2); u.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
+    time.sleep(.3)
+    if hold: shot(hold)
+    u.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
 
 
 def clear_desktop():  # the test machine has windows of its own open: a console, sometimes System Properties
@@ -111,7 +113,7 @@ def clear_desktop():  # the test machine has windows of its own open: a console,
 
 
 def running(exe): return exe.lower() in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower()
-def start(): subprocess.Popen([str(APP)]); time.sleep(5)
+def start(): subprocess.Popen([str(APP), "--autostart"]); time.sleep(5)
 def stop(): subprocess.run([str(APP), "--quit"]); time.sleep(1)
 def centre(t): b = body(t); return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
 def tile(name): return next(t for t in windows("AppWalletTile") if t[1] == name)
@@ -163,6 +165,24 @@ check("A wallet can be dragged", abs(moved[0] - a[0] + 300) < 14 and abs(moved[1
 drag(*moved, *b); shot("2-dropped-on-another")
 check("Dropping a wallet on another keeps them apart", overlaps() == 0, str([tuple(map(round, body(x))) for x in windows("AppWalletTile")]))
 
+# --- lining up with a real desktop icon
+rep = Path(os.environ["TEMP"]) / "app-wallet-report.txt"
+subprocess.run([str(APP), "--report", str(rep)]); lines = rep.read_text(encoding="utf-8").splitlines()
+real = [tuple(map(int, x.split()[1:])) for x in lines if x.startswith("icon ")]
+note("Report", " | ".join(x for x in lines if not x.startswith("icon ")) + f" | icons {real[:12]}")
+check("Desktop icon positions are read", len(real) >= 4, str(len(real)))
+if real:
+    clear_desktop()
+    ix, iy, iw = max(real)  # an icon in the last column
+    x0, y0, x1, y1 = body(tile("werwre")); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    drag(cx, cy, cx + (ix + 4 - x0), 520, hold="2a-guide")
+    n = body(tile("werwre")); check("Moving lines up with a desktop icon", abs(n[0] - ix) < 1.5, f"icon at {ix}, wallet at {n[0]}, {grabbed}")
+    clear_desktop()
+    x0, y0, x1, y1 = n; cy = (y0 + y1) / 2
+    others = [r for r in real if abs(r[0] + r[2] - x1) > 20]
+    drag(x1 - 2, cy, ix + (sp & 0xFFFF) + iw - 5, cy); n = body(tile("werwre"))
+    note("Resizing next to icons", f"{(x0, y0, x1, y1)} -> {n}")
+
 # --- resizing by the lower left corner
 clear_desktop()
 c = centre(tile("werwre")); drag(*c, 500, 330)
@@ -201,6 +221,46 @@ subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True); t
 click(*p); time.sleep(1); key(0x53); key(0x0D); time.sleep(5)   # S = Settings, a Store-style app
 check("Starting a Store-style app (Settings)", running("SystemSettings.exe")); subprocess.run(["taskkill", "/F", "/IM", "SystemSettings.exe"], capture_output=True); time.sleep(1)
 
+# --- the ribbon: remove an icon, undo, rename in place
+s1 = u.GetDpiForSystem() / 96
+def panel(): return windows("AppWalletPanel")[0]
+click(*p); time.sleep(1.2)
+q = panel(); left, top = q[2] + 44 * s1, q[3] + 44 * s1     # corner of the open wallet inside its window
+def names(): return [x["name"] for x in next(w for w in saved()["wallets"] if w["id"] == "one")["items"]]
+had = names()
+click(left + 8 * s1 + 3.5 * ((q[4] - q[2]) / s1 - 88 - 16) / 6 * s1, top + 64 * s1); time.sleep(.6); shot("7a-remove")
+q = panel(); left, top = q[2] + 44 * s1, q[3] + 44 * s1
+click(left + 65 * s1, top + 140 * s1); time.sleep(.6); less = names()
+key(0x11, 0x5A); time.sleep(.6)
+check("Remove and undo in the ribbon", len(less) == len(had) - 1 and names() == had, f"{len(had)} -> {len(less)} -> {len(names())}")
+key(0x1B); time.sleep(.3); key(0x71); time.sleep(.6)    # F2: rename in place
+for v in "TOOLS": key(ord(v))
+shot("7b-rename"); key(0x0D); time.sleep(.8)
+check("Renaming in the title", any(w["name"].lower() == "tools" for w in saved()["wallets"]), str([w["name"] for w in saved()["wallets"]]))
+key(0x71); time.sleep(.5)
+for ch in "Engineering Programs":
+    r = u.VkKeyScanW(ctypes.c_wchar(ch)); key(*([0x10] if r & 0x100 else []), r & 0xFF)
+key(0x0D); time.sleep(.6); key(0x1B); time.sleep(.8)
+
+# --- quick search from anywhere
+key(0x11, 0x12, 0x20); time.sleep(2); shot("7c-search")
+check("Ctrl+Alt+Space opens quick search", any("Quick search" in x[1] for x in windows("AppWalletDialog")))
+for v in "REGIS": key(ord(v))
+key(0x0D); time.sleep(3); check("Quick search starts a program", running("regedit.exe")); subprocess.run(["taskkill", "/F", "/IM", "regedit.exe"], capture_output=True); time.sleep(1)
+
+# --- the program window, as from the Start menu
+subprocess.run(["cmd", "/c", "start", "", str(Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/App Wallet.lnk")]); time.sleep(3)
+m = [x for x in windows("AppWalletDialog") if x[1] == "App Wallet"]; shot("7d-window")
+check("The Start menu opens the program window", len(m) == 1 and u.GetForegroundWindow() == m[0][0], str(m))
+if m:
+    click(m[0][2] + 8 + 70 * s1, m[0][5] - 8 - 27 * s1); time.sleep(.8); shot("7e-settings")
+    u.PostMessageW(wt.HWND(m[0][0]), 0x10, 0, 0); time.sleep(.8)
+
+# --- folders
+rclick(*p); time.sleep(.8); key(0x41); time.sleep(.2); key(0x41); time.sleep(.2); key(0x0D); time.sleep(3); shot("7f-folders")
+for v in "WIND": key(ord(v))
+key(0x1B); time.sleep(.6)
+
 # --- list of programs
 rclick(*p); time.sleep(.8); key(0x41); time.sleep(.3)   # "Add programs..." and "Add a file..." both begin with A: choose the first
 key(0x0D); time.sleep(7); shot("8-programs")
@@ -211,7 +271,7 @@ key(0x1B); time.sleep(.8)
 rclick(*p); time.sleep(.8); key(0x4E); time.sleep(.3)
 if windows("#32768"): key(0x0D)
 time.sleep(1.5); shot("9-look")
-d = windows("AppWalletDialog"); check("The look window opens", any("Look" in x[1] for x in d), str([x[1] for x in d]))
+d = windows("AppWalletDialog"); check("The look page opens", any(x[1] == "App Wallet" for x in d), str([x[1] for x in d]))
 key(0x1B); time.sleep(.8); stop()
 
 # --- sizes in icons, transparency, outline
@@ -229,8 +289,24 @@ one, two = body(tile("One icon")), body(tile("Two icons"))
 cw = (sp & 0xFFFF) or 76
 check("Two icons is exactly one icon place wider", abs((two[2] - two[0]) - (2 * cw - 12)) < 2.1, f"one {one[2] - one[0]}, two {two[2] - two[0]}, icon place {cw}")
 check("Nothing overlaps", overlaps() == 0)
-c = centre(tile("Four icons")); click(*c); time.sleep(1.2); shot("11-four-open"); key(0x1B); time.sleep(.6)
+b = body(tile("Four icons")); click((b[0] + b[2]) / 2, b[3] + 14); time.sleep(1.2); shot("11-four-open")
+check("A click on the name opens the wallet", bool(windows("AppWalletPanel"))); key(0x1B); time.sleep(.6)
 stop()
+
+# --- a ribbon on the desktop: icons pop out, one click starts them; folders too
+base["items"] = [item("r1", "Notepad", sysd + "notepad.exe"), {**item("r2", "Windows folder", "C:\\Windows"), "folder": True}, item("r3", "Command Prompt", sysd + "cmd.exe"), item("r4", "Registry", "C:\\Windows\\regedit.exe")]
+base.update(name="Ribbon", id="rib", cellsX=0, cellsY=0, w=72, h=280, clear=.4, outline=4, color="2F5BB7", fromRight=True, fromBottom=False, dx=40, dy=30)
+j = saved(); j["wallets"] = [base]; (DATA / "wallets.json").write_text(json.dumps(j), encoding="utf-8")
+clear_desktop(); start()
+x0, y0, x1, y1 = body(tile("Ribbon")); mid = (x0 + x1) / 2; step = (y1 - y0) / 4
+mouse(mid, y0 + step * 1.5); u.mouse_event(1, 1, 0, 0, 0); time.sleep(1.2); shot("12-pop-out")
+click(mid, y0 + step * .55); time.sleep(3); check("One click on a desktop ribbon icon starts it", running("notepad.exe") and not windows("AppWalletPanel"), str([x[1] for x in windows("AppWalletPanel")]))
+subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True); time.sleep(1)
+before = {x[0] for x in windows("CabinetWClass")}
+click(mid, y0 + step * 1.5); time.sleep(5); new = [x for x in windows("CabinetWClass") if x[0] not in before]
+check("One click on a folder opens it", len(new) == 1, str([x[1] for x in new])); shot("13-folder")
+for x in new: u.PostMessageW(wt.HWND(x[0]), 0x10, 0, 0)
+time.sleep(1); stop()
 
 un = APP.parent / "Uninstall.exe"
 subprocess.run([str(un), "/S"]); time.sleep(5)

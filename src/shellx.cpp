@@ -4,6 +4,8 @@
 #include <propvarutil.h>
 #include <process.h>
 #include <commoncontrols.h>
+#include <exdisp.h>
+#include <servprov.h>
 
 static const PROPERTYKEY kLinkTarget = {{0xB9B4B3FC, 0x2B51, 0x4A42, {0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25}}, 2}; // System.Link.TargetParsingPath
 static std::wstring lower(std::wstring s) { CharLowerBuffW(s.data(), (DWORD)s.size()); return s; }
@@ -99,7 +101,10 @@ bool fromPath(const std::wstring& path, Added& out) {
         auto d = lower(dirOf(path));
         if (!it.copy.empty() && (d == lower(known(FOLDERID_Desktop)) || d == lower(known(FOLDERID_PublicDesktop)))) out.desktopFile = path;
     } else if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) {
+        it.folder = true;
         it.name = PathFindFileNameW(path.c_str());
+        SHFILEINFOW fi{}; // a drive's name, such as "Data (D:)"
+        if (PathIsRootW(path.c_str()) && SHGetFileInfoW(path.c_str(), 0, &fi, sizeof fi, SHGFI_DISPLAYNAME) && *fi.szDisplayName) it.name = fi.szDisplayName;
         if (it.name.empty()) it.name = path;
     } else if (extOf(path) == L".exe") {
         it.name = exeTitle(path);
@@ -345,7 +350,12 @@ static ImagePtr extractAt(const std::wstring& file, int idx, int n) {
     DestroyIcon(ic);
     return m;
 }
-ImagePtr loadIcon(const std::wstring& target, bool shell, const std::wstring& copy) {
+ImagePtr loadIcon(const std::wstring& target, bool shell, const std::wstring& copy, const std::wstring& own) {
+    if (auto k = own.rfind(L'|'); k != std::wstring::npos) {
+        wchar_t x[MAX_PATH * 2] = L"";
+        ExpandEnvironmentStringsW(own.substr(0, k).c_str(), x, ARRAYSIZE(x));
+        for (int n : {256, 48}) if (auto m = extractAt(x, _wtoi(own.c_str() + k + 1), n)) return m;
+    }
     std::wstring p = target;
     if (!shell && !exists(p) && !copy.empty()) p = shortcutsDir() + L"\\" + copy;
     Com<IShellItem> si;
@@ -418,16 +428,51 @@ std::vector<Program> listPrograms() {
     std::sort(v.begin(), v.end(), [](const Program& a, const Program& b) { return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0; });
     return v;
 }
-std::vector<std::wstring> browse(HWND owner) {
+static void addFolder(std::vector<Program>& v, std::set<std::wstring>& had, const std::wstring& path, std::wstring name = L"") {
+    if (path.empty() || !had.insert(lower(path)).second || !(GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) || !exists(path)) return;
+    SHFILEINFOW fi{};
+    if (name.empty() && SHGetFileInfoW(path.c_str(), 0, &fi, sizeof fi, SHGFI_DISPLAYNAME)) name = fi.szDisplayName;
+    v.push_back({name.empty() ? path : name, path, false, path});
+}
+std::vector<Program> listFolders() {
+    std::vector<Program> v;
+    std::set<std::wstring> had;
+    for (auto id : {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures, &FOLDERID_Music, &FOLDERID_Videos, &FOLDERID_OneDrive, &FOLDERID_Profile}) addFolder(v, had, known(*id));
+    // folders pinned to Quick access, and the ones used often
+    Com<IShellItem> q; Com<IEnumShellItems> en;
+    if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}", nullptr, __uuidof(IShellItem), q.putv())) && q &&
+        SUCCEEDED(q->BindToHandler(nullptr, BHID_EnumItems, __uuidof(IEnumShellItems), en.putv())) && en) {
+        Com<IShellItem> si;
+        for (int i = 0; i < 200 && en->Next(1, si.put(), nullptr) == S_OK; ++i) {
+            SFGAOF a = 0;
+            si->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &a);
+            if (a & SFGAO_FOLDER && !(a & SFGAO_STREAM)) addFolder(v, had, displayName(si.get(), SIGDN_FILESYSPATH), displayName(si.get(), SIGDN_NORMALDISPLAY));
+        }
+    }
+    DWORD d = GetLogicalDrives();
+    for (int i = 0; i < 26; ++i) if (d >> i & 1) {
+        std::wstring r = std::wstring(1, L'A' + i) + L":\\";
+        UINT t = GetDriveTypeW(r.c_str());
+        if (t == DRIVE_FIXED || t == DRIVE_REMOVABLE || t == DRIVE_REMOTE) addFolder(v, had, r);
+    }
+    static const struct { const wchar_t *name, *id; } sh[] = {{L"This PC", L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"}, {L"Network", L"::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}"},
+        {L"Recycle Bin", L"::{645FF040-5081-101B-9F08-00AA002F954E}"}, {L"Control Panel", L"::{26EE0668-A00A-44D7-9371-BEB064C98683}"}};
+    for (auto& x : sh) v.push_back({x.name, x.id, true, L"Part of Windows"});
+    return v;
+}
+std::vector<std::wstring> browse(HWND owner, bool folders) {
     std::vector<std::wstring> r;
     Com<IFileOpenDialog> d;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IFileOpenDialog), d.putv()))) return r;
     DWORD o = 0;
     d->GetOptions(&o);
-    d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_NODEREFERENCELINKS | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-    COMDLG_FILTERSPEC fs[] = {{L"Programs and shortcuts", L"*.exe;*.lnk;*.url;*.bat;*.cmd;*.msc;*.appref-ms"}, {L"All files", L"*.*"}};
-    d->SetFileTypes(2, fs);
-    d->SetTitle(L"Choose programs or files");
+    if (folders) d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    else {
+        d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_NODEREFERENCELINKS | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        COMDLG_FILTERSPEC fs[] = {{L"Programs and shortcuts", L"*.exe;*.lnk;*.url;*.bat;*.cmd;*.msc;*.appref-ms"}, {L"All files", L"*.*"}};
+        d->SetFileTypes(2, fs);
+    }
+    d->SetTitle(folders ? L"Choose folders" : L"Choose programs or files");
     d->SetOkButtonLabel(L"Add");
     if (FAILED(d->Show(owner))) return r;
     Com<IShellItemArray> a;
@@ -437,6 +482,67 @@ std::vector<std::wstring> browse(HWND owner) {
         Com<IShellItem> si;
         if (SUCCEEDED(a->GetItemAt(i, si.put()))) { auto p = displayName(si.get(), SIGDN_FILESYSPATH); if (!p.empty()) r.push_back(p); }
     }
+    return r;
+}
+static std::wstring oneFile(HWND owner, bool save, const std::wstring& name) {
+    Com<IFileDialog> d;
+    if (FAILED(CoCreateInstance(save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IFileDialog), d.putv()))) return L"";
+    COMDLG_FILTERSPEC fs[] = {{L"App Wallet backup", L"*.appwallet"}, {L"All files", L"*.*"}};
+    d->SetFileTypes(2, fs);
+    d->SetDefaultExtension(L"appwallet");
+    if (!name.empty()) d->SetFileName(name.c_str());
+    Com<IShellItem> si;
+    if (FAILED(d->Show(owner)) || FAILED(d->GetResult(si.put()))) return L"";
+    return displayName(si.get(), SIGDN_FILESYSPATH);
+}
+std::wstring browseSave(HWND owner, const std::wstring& name) { return oneFile(owner, true, name); }
+std::wstring browseOpen(HWND owner) { return oneFile(owner, false, L""); }
+bool pickIcon(HWND owner, Item& it) {
+    typedef int(WINAPI * F)(HWND, PWSTR, UINT, int*);
+    auto f = (F)(void*)GetProcAddress(GetModuleHandleW(L"shell32.dll"), "PickIconDlg");
+    if (!f) f = (F)(void*)GetProcAddress(GetModuleHandleW(L"shell32.dll"), MAKEINTRESOURCEA(62));
+    if (!f) return false;
+    wchar_t p[MAX_PATH * 2] = L"";
+    int idx = 0;
+    if (auto k = it.icon.rfind(L'|'); k != std::wstring::npos) { wcsncpy(p, it.icon.substr(0, k).c_str(), MAX_PATH); idx = _wtoi(it.icon.c_str() + k + 1); }
+    else {
+        std::wstring t = it.folder ? L"" : extOf(it.target) == L".lnk" ? linkTarget(exists(it.target) ? it.target : copyPath(it)) : it.target;
+        wcsncpy(p, extOf(t) == L".exe" ? t.c_str() : L"%SystemRoot%\\System32\\imageres.dll", MAX_PATH);
+    }
+    if (f(owner, p, MAX_PATH, &idx) != 1) return false;
+    it.icon = std::wstring(p) + L"|" + std::to_wstring(idx);
+    return true;
+}
+
+// Where the desktop's icons are, asked from Explorer the documented way
+std::vector<RectF> desktopIcons() {
+    std::vector<RectF> r;
+    Com<IShellWindows> sw; Com<IDispatch> d; Com<IServiceProvider> sp; Com<IShellBrowser> br; Com<IShellView> sv; Com<IFolderView2> fv;
+    VARIANT at{}, none{};
+    at.vt = VT_I4; at.lVal = CSIDL_DESKTOP;
+    long hw = 0;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, __uuidof(IShellWindows), sw.putv())) ||
+        sw->FindWindowSW(&at, &none, SWC_DESKTOP, &hw, SWFO_NEEDDISPATCH, d.put()) != S_OK || !d ||
+        FAILED(d->QueryInterface(__uuidof(IServiceProvider), sp.putv())) || FAILED(sp->QueryService(SID_STopLevelBrowser, __uuidof(IShellBrowser), br.putv())) ||
+        FAILED(br->QueryActiveShellView(sv.put())) || FAILED(sv->QueryInterface(__uuidof(IFolderView2), fv.putv()))) return r;
+    HWND view = nullptr;
+    sv->GetWindow(&view);
+    HWND list = view ? FindWindowExW(view, nullptr, L"SysListView32", nullptr) : nullptr;
+    FOLDERVIEWMODE mode; int size = 48, n = 0;
+    fv->GetViewModeAndIconSize(&mode, &size);
+    fv->ItemCount(SVGIO_ALLVIEW, &n);
+    std::vector<POINT> pts;
+    for (int i = 0; i < n && i < 400; ++i) {
+        PITEMID_CHILD id = nullptr; POINT p{};
+        if (FAILED(fv->Item(i, &id)) || !id) continue;
+        if (SUCCEEDED(fv->GetItemPosition(id, &p))) { ClientToScreen(list ? list : view, &p); pts.push_back(p); }
+        CoTaskMemFree(id);
+    }
+    // the size comes back for 100 %, the positions in real pixels
+    float px = size * scaleOf(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    SIZE c = iconSpacing();
+    if (px > c.cx) px = (float)size;
+    for (auto& p : pts) r.push_back(rectWH((float)p.x, (float)p.y, px, px));
     return r;
 }
 
@@ -453,7 +559,7 @@ void setStartWithWindows(bool on) {
 } // namespace shellx
 
 // ---- background icon loader ----------------------------------------------
-struct IconJob { std::wstring key, target, copy; bool shell; };
+struct IconJob { std::wstring key, target, copy; bool shell; std::wstring own; };
 static std::vector<IconJob> jobs;
 static std::set<std::wstring> pending;
 static CRITICAL_SECTION cs;
@@ -468,7 +574,7 @@ static unsigned __stdcall iconThread(void*) {
         if (has) { j = jobs.back(); jobs.pop_back(); }
         LeaveCriticalSection(&cs);
         if (!has) { WaitForSingleObject(wake, INFINITE); continue; }
-        auto m = shellx::loadIcon(j.target, j.shell, j.copy);
+        auto m = shellx::loadIcon(j.target, j.shell, j.copy, j.own);
         if (!m) m = std::make_shared<Image>(); // remembered as "no icon"
         EnterCriticalSection(&cs);
         pending.erase(j.key);
@@ -484,11 +590,11 @@ void iconWorkerStart() {
     worker = (HANDLE)_beginthreadex(nullptr, 0, iconThread, nullptr, 0, nullptr);
 }
 void iconWorkerStop() { stop = true; SetEvent(wake); WaitForSingleObject(worker, 1500); }
-void iconRequest(const std::wstring& key, const std::wstring& target, bool shell, const std::wstring& copy, bool urgent) {
+void iconRequest(const std::wstring& key, const std::wstring& target, bool shell, const std::wstring& copy, bool urgent, const std::wstring& own) {
     if (iconReady(key)) return;
     EnterCriticalSection(&cs);
     if (pending.insert(key).second) {
-        IconJob j{key, target, copy, shell};
+        IconJob j{key, target, copy, shell, own};
         if (urgent) jobs.push_back(j); else jobs.insert(jobs.begin(), j); // the newest visible one is loaded first
         SetEvent(wake);
     }
