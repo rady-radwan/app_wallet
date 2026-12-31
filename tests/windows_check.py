@@ -255,7 +255,8 @@ check("The Start menu opens the program window", len(m) == 1 and u.GetForeground
 if m:
     rclick(m[0][2] + 8 + 282 * s1, m[0][3] + 31 * s1 + 155 * s1); time.sleep(.8); key(0x43); time.sleep(3); shot("7e-icon")
     icons = [x for x in windows("#32770") if "con" in x[1]]
-    if icons: key(0x27); time.sleep(.3); key(0x27); time.sleep(.3); key(0x0D); time.sleep(1.2)
+    if icons:   # an icon in the list, then OK
+        click(icons[0][2] + 30, icons[0][3] + 212); time.sleep(.5); click(icons[0][4] - 130, icons[0][5] - 23); time.sleep(1.5)
     own = [i.get("icon") for w in saved()["wallets"] for i in w["items"] if i.get("icon")]
     check("Change icon opens Windows' icon list and keeps the choice", bool(icons and own), f"{[x[1] for x in windows('#32770')]} {own}"); shot("7e-icon2")
     click(m[0][2] + 8 + 70 * s1, m[0][5] - 8 - 27 * s1); time.sleep(.8); shot("7e-settings")
